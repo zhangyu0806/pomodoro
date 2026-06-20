@@ -1,0 +1,10 @@
+# 字体由 setup-fonts 脚本下载，不进仓库（见 README，避免 Satoshi 等再分发授权）
+public/fonts/*
+!public/fonts/.gitkeep
+node_modules/
+.venv/
+dist/
+shot-*.jpeg
+shot-*.png
+*.log
+*.tsbuildinfo
