@@ -1,9 +1,10 @@
 // Storage may be disabled by browser policy, or full. Keep the app usable in memory.
-export function readStorage(key: string): string | null {
+export function readStorage(key: string): string | null | undefined {
   try {
     return window.localStorage.getItem(key);
   } catch {
-    return null;
+    // null means the key was removed. A failed read must not reset the timer.
+    return undefined;
   }
 }
 

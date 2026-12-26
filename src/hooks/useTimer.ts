@@ -94,8 +94,10 @@ function restore(raw: string | null): Session {
 }
 
 export function useTimer() {
-  const [initial] = useState(() => readStorage(KEY));
+  const [initial] = useState(() => readStorage(KEY) ?? null);
   const stored = useRef(initial);
+  const pending = useRef<string | null>(null);
+  const [storageError, setStorageError] = useState(false);
   const [{ durations, timer }, setSession] = useState(() => restore(initial));
   const [today, setToday] = useState(() => localDay(Date.now()));
   const { mode, deadline, remainingMs, durationMs, rounds } = timer;
@@ -107,10 +109,27 @@ export function useTimer() {
   // A suspended tab may wake before its storage events arrive.
   const sync = useCallback(() => {
     const raw = readStorage(KEY);
-    if (raw === stored.current) return false;
-    stored.current = raw;
-    setSession(restore(raw));
-    return true;
+    if (raw === undefined) {
+      setStorageError(true);
+      return false;
+    }
+    if (raw !== stored.current) {
+      // A newer edit in another tab supersedes any local retry.
+      stored.current = raw;
+      pending.current = null;
+      setStorageError(false);
+      setSession(restore(raw));
+      return true;
+    }
+    const next = pending.current;
+    if (next !== null && next !== raw && !writeStorage(KEY, next)) {
+      setStorageError(true);
+      return false;
+    }
+    stored.current = next ?? raw;
+    pending.current = null;
+    setStorageError(false);
+    return false;
   }, []);
 
   // A running timer is defined by its deadline. Avoid writing every display tick.
@@ -118,8 +137,8 @@ export function useTimer() {
     durations, timer: { ...timer, remainingMs: running ? durationMs : remainingMs },
   });
   useEffect(() => {
-    if (sync() || stored.current === snapshot) return;
-    if (writeStorage(KEY, snapshot)) stored.current = snapshot;
+    pending.current = snapshot;
+    sync();
   }, [snapshot, sync]);
 
   function switchMode(next: Mode) {
@@ -196,7 +215,7 @@ export function useTimer() {
   }, [deadline, sync]);
 
   return {
-    mode, rounds, running, paused, durations, switchMode, toggleTimer, setDuration, resetDurations,
+    mode, rounds, running, paused, durations, switchMode, toggleTimer, setDuration, resetDurations, storageError,
     today: timer.daily?.day === today ? timer.daily : { rounds: 0, minutes: 0 },
     nextMode, startNext, durationChanged: durations[mode] * 60_000 !== durationMs,
     hasCustomDurations: (Object.keys(DEFAULTS) as Mode[]).some((m) => durations[m] !== DEFAULTS[m]),

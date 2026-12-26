@@ -19,7 +19,7 @@ export default function App() {
   const { toggleTheme, theme } = usePreset();
   const {
     mode, rounds, running, paused, durations, switchMode, toggleTimer, setDuration, remaining, progress,
-    nextMode, startNext, resetDurations, durationChanged, hasCustomDurations, today,
+    nextMode, startNext, resetDurations, durationChanged, hasCustomDurations, today, storageError,
   } = useTimer();
   const time = format(remaining);
   const finished = remaining === 0;
@@ -94,6 +94,9 @@ export default function App() {
         <div className="flex flex-wrap justify-center gap-x-4 gap-y-1 mb-section-md type-body-sm tabular-nums text-[var(--color-text-muted)]">
           <span>今日专注 {today.rounds} 轮 · {today.minutes} 分钟</span>
           <span>累计 {rounds} 轮</span>
+          {storageError && (
+            <p role="note" className="w-full text-center">本地存储不可用，刷新或关闭页面可能丢失进度。</p>
+          )}
         </div>
 
         <div className="w-full flex items-center justify-between gap-2 pb-2 mb-4 border-b-[1.5px] border-[var(--color-border)]">

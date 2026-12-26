@@ -448,9 +448,60 @@ class TimerTest(unittest.TestCase):
             get() { throw new DOMException("Blocked", "SecurityError"); }
         })""")
         self.page.reload()
+        expect(self.page.get_by_role("note")).to_contain_text("本地存储不可用")
         self.click("开始")
         self.clock.fast_forward(2_000)
         self.check("24:58", 0)
+
+    def test_temporary_read_failure_keeps_progress_and_retries_after_resume(self):
+        self.click("开始")
+        self.clock.fast_forward(25_000)
+        self.page.evaluate("""() => {
+            window.originalRead = Storage.prototype.getItem;
+            Storage.prototype.getItem = () => { throw new DOMException('blocked', 'SecurityError'); };
+            document.dispatchEvent(new Event('visibilitychange'));
+        }""")
+        expect(self.page.get_by_role("note")).to_be_visible()
+        self.clock.fast_forward(5_000)
+        self.check("00:30", 0)
+        self.click("暂停")
+        self.page.evaluate("""() => {
+            Storage.prototype.getItem = window.originalRead;
+            window.dispatchEvent(new Event('pageshow'));
+        }""")
+        expect(self.page.get_by_role("note")).to_have_count(0)
+        self.clock.fast_forward(60_000)
+        self.page.reload()
+        self.check("00:30", 0)
+        expect(self.page.get_by_role("status")).to_have_text("专注已暂停")
+
+    def test_failed_pause_write_retries_unless_another_tab_changed_the_timer(self):
+        self.click("开始")
+        for remote_change in (False, True):
+            self.clock.fast_forward(10_000)
+            self.page.evaluate("""() => {
+                window.originalWrite = Storage.prototype.setItem;
+                Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError'); };
+            }""")
+            self.click("暂停")
+            expect(self.page.get_by_role("note")).to_be_visible()
+            if remote_change:
+                other = self.page.context.new_page()
+                other.goto("http://localhost/")
+                other.get_by_role("button", name="短休", exact=True).click()
+                expect(self.page.get_by_role("status")).to_have_text("短休")
+            self.page.evaluate("""() => {
+                Storage.prototype.setItem = window.originalWrite;
+                document.dispatchEvent(new Event('visibilitychange'));
+            }""")
+            expect(self.page.get_by_role("note")).to_have_count(0)
+            self.clock.fast_forward(60_000)
+            self.page.reload()
+            if remote_change:
+                self.check("05:00", 0)
+            else:
+                self.check("00:50", 0)
+                self.click("继续")
 
 
 if __name__ == "__main__":
