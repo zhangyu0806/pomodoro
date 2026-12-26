@@ -25,6 +25,7 @@ export default function App() {
   const finished = remaining === 0;
   const status = finished ? (mode === "focus" ? "专注已完成" : `${MODES[mode]}已结束`)
     : running ? `${MODES[mode]}中` : paused ? `${MODES[mode]}已暂停` : MODES[mode];
+  const action = running ? "暂停" : paused ? "继续" : finished ? "重来" : "开始";
   const title = finished ? status : `${time} ${status}`;
 
   useEffect(() => {
@@ -46,7 +47,7 @@ export default function App() {
           {(Object.keys(MODES) as Mode[]).map((m) => (
             <button
               key={m}
-              onClick={() => switchMode(m)}
+              onClick={() => { if (mode !== m) switchMode(m); }}
               aria-pressed={mode === m}
               className={
                 "px-5 py-2 type-body-sm [transition:background-color_var(--duration-quick)_var(--ease-signature)] " +
@@ -83,7 +84,7 @@ export default function App() {
             </Button>
           )}
           <Button variant={finished ? "ghost" : "cta"} onClick={toggleTimer}>
-            {running ? "暂停" : finished ? "重来" : "开始"}
+            {action}
           </Button>
           <Button variant="ghost" onClick={() => switchMode(mode)}>
             重置
