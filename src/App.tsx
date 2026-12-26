@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { Button } from "./components/Button";
+import { MinuteInput } from "./components/MinuteInput";
 import { usePreset } from "./hooks/usePreset";
 import { useTimer, type Mode } from "./hooks/useTimer";
 
@@ -115,9 +116,10 @@ export default function App() {
 
         <div className="w-full grid gap-4">
           {(Object.keys(MODES) as Mode[]).map((m) => (
-            <label key={m} className="flex items-center gap-4">
-              <span className="type-body-sm w-12">{MODES[m]}</span>
+            <div key={m} className="flex items-center gap-3">
+              <label htmlFor={`duration-${m}`} className="type-body-sm w-10">{MODES[m]}</label>
               <input
+                id={`duration-${m}`}
                 ref={m === "focus" ? focusDuration : undefined}
                 type="range"
                 min={1}
@@ -127,12 +129,10 @@ export default function App() {
                 aria-valuetext={`${durations[m]} 分钟`}
                 aria-describedby={mode === m && durationChanged ? "next-duration" : undefined}
                 onChange={(e) => setDuration(m, Number(e.target.value))}
-                className="flex-1 accent-[var(--color-accent)]"
+                className="min-w-0 flex-1 accent-[var(--color-accent)]"
               />
-              <span className="type-body-sm tabular-nums w-14 text-right text-[var(--color-text-muted)]">
-                {durations[m]} 分钟
-              </span>
-            </label>
+              <MinuteInput label={MODES[m]} minutes={durations[m]} onCommit={(minutes) => setDuration(m, minutes)} />
+            </div>
           ))}
         </div>
         {hasCustomDurations && (
