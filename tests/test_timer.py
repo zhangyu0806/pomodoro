@@ -309,6 +309,38 @@ class TimerTest(unittest.TestCase):
         self.click("恢复默认时长")
         expect(remote).to_have_value("5")
 
+    def test_near_integer_input_and_damaged_settings_preserve_completed_work(self):
+        self.click("开始")
+        self.clock.fast_forward(60_000)
+        self.check_today(1, 1)
+        # Native number fields can consider a tiny fractional step valid.
+        field = self.page.get_by_role("spinbutton", name="专注分钟数")
+        field.fill("3.000000000000001")
+        field.blur()
+        expect(field).to_have_value("1")
+        self.click("重来")
+        self.clock.fast_forward(12_000)
+        self.page.evaluate("""() => {
+            const save = JSON.parse(localStorage.getItem('pomodoro:v1'));
+            save.durations.short = -3;
+            save.durations.long = 27;
+            localStorage.setItem('pomodoro:v1', JSON.stringify(save));
+        }""")
+        self.page.reload()
+        self.check("00:48", 1)
+        self.check_today(1, 1)
+        expect(self.page.get_by_role("slider", name="短休时长")).to_have_value("5")
+        self.page.evaluate("""() => {
+            const save = JSON.parse(localStorage.getItem('pomodoro:v1'));
+            save.timer.remainingMs = 0;
+            save.timer.deadline = Date.now() - 1;
+            localStorage.setItem('pomodoro:v1', JSON.stringify(save));
+        }""")
+        self.page.reload()
+        self.check("01:00", 1)
+        self.check_today(1, 1)
+        expect(self.page.get_by_role("slider", name="长休时长")).to_have_value("27")
+
     def test_restart_creates_a_full_round(self):
         self.click("开始")
         self.clock.run_for(60_000)

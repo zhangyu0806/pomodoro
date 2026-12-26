@@ -5,6 +5,7 @@ const KEY = "pomodoro:v1";
 const DEFAULTS = { focus: 25, short: 5, long: 15 };
 const LONG_BREAK_INTERVAL = 4;
 export type Mode = keyof typeof DEFAULTS;
+const MODES = Object.keys(DEFAULTS) as Mode[];
 type Session = { durations: typeof DEFAULTS; timer: Timer };
 
 type Totals = {
@@ -67,27 +68,37 @@ function validMinutes(value: number) {
   return Number.isInteger(value) && value >= 1 && value <= 60;
 }
 
+function restoreTotals(timer?: Timer): Totals {
+  const rounds = timer && Number.isSafeInteger(timer.rounds) && timer.rounds >= 0 ? timer.rounds : 0;
+  // Older saves only have a lifetime count. Never infer a date for those rounds.
+  const daily = timer?.daily;
+  if (!daily || typeof daily.day !== "string" ||
+      !Number.isSafeInteger(daily.rounds) || daily.rounds < 1 || daily.rounds > rounds ||
+      !Number.isSafeInteger(daily.minutes) || daily.minutes < daily.rounds ||
+      daily.minutes > daily.rounds * 60) return { rounds, daily: undefined };
+  return { rounds, daily };
+}
+
 function restore(raw: string | null): Session {
   const initial = { durations: DEFAULTS, timer: freshTimer("focus", DEFAULTS.focus) };
   if (!raw) return initial;
   try {
-    const { durations, timer }: Session = JSON.parse(raw);
+    const { durations: saved, timer }: Session = JSON.parse(raw);
+    // Recover independent settings and counts even if the active timer is damaged.
+    const durations = { ...DEFAULTS };
+    for (const mode of MODES) {
+      if (validMinutes(saved?.[mode])) durations[mode] = saved[mode];
+    }
+    const totals = restoreTotals(timer);
     const now = Date.now();
-    if (!durations || !timer ||
-        ![durations.focus, durations.short, durations.long].every(validMinutes) ||
-        typeof timer.mode !== "string" || !Object.hasOwn(DEFAULTS, timer.mode) ||
+    if (!timer || !MODES.includes(timer.mode) ||
         !Number.isInteger(timer.durationMs) || !validMinutes(timer.durationMs / 60_000) ||
         !Number.isInteger(timer.remainingMs) || timer.remainingMs < 0 || timer.remainingMs > timer.durationMs ||
-        !Number.isSafeInteger(timer.rounds) || timer.rounds < 0 ||
-        (timer.deadline !== null && (!Number.isSafeInteger(timer.deadline) ||
-          timer.deadline <= 0 || timer.deadline > now + timer.durationMs))) return initial;
-    // Older saves only have a lifetime count. Never infer a date for those rounds.
-    const { daily } = timer;
-    if (!daily || typeof daily.day !== "string" ||
-        !Number.isSafeInteger(daily.rounds) || daily.rounds < 1 || daily.rounds > timer.rounds ||
-        !Number.isSafeInteger(daily.minutes) || daily.minutes < daily.rounds ||
-        daily.minutes > daily.rounds * 60) delete timer.daily;
-    return { durations, timer: advance(timer, now) };
+        (timer.deadline !== null && (timer.remainingMs === 0 || !Number.isSafeInteger(timer.deadline) ||
+          timer.deadline <= 0 || timer.deadline > now + timer.durationMs))) {
+      return { durations, timer: freshTimer("focus", durations.focus, totals) };
+    }
+    return configure(advance({ ...timer, ...totals }, now), durations);
   } catch {
     return initial;
   }
@@ -158,6 +169,7 @@ export function useTimer() {
   }
 
   function setDuration(mode: Mode, minutes: number) {
+    if (!validMinutes(minutes)) return;
     setSession(({ durations, timer }) => configure(timer, { ...durations, [mode]: minutes }));
   }
 
@@ -218,7 +230,7 @@ export function useTimer() {
     mode, rounds, running, paused, durations, switchMode, toggleTimer, setDuration, resetDurations, storageError,
     today: timer.daily?.day === today ? timer.daily : { rounds: 0, minutes: 0 },
     nextMode, startNext, durationChanged: durations[mode] * 60_000 !== durationMs,
-    hasCustomDurations: (Object.keys(DEFAULTS) as Mode[]).some((m) => durations[m] !== DEFAULTS[m]),
+    hasCustomDurations: MODES.some((m) => durations[m] !== DEFAULTS[m]),
     remaining: Math.ceil(remainingMs / 1000),
     progress: 1 - remainingMs / durationMs,
   };
