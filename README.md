@@ -23,17 +23,17 @@ Vite 6 · React 19 · TypeScript · Tailwind CSS v4
 ## 快速开始
 
 ```bash
-# 1. 配齐字体（首次必跑，字体不进仓库——见下方「字体」）
+# 可选，安装本地字体，依赖见下方「字体」
 ./scripts/setup-fonts.sh
 
-# 2. 跑项目
+# 跑项目
 bun install
 bun run dev      # 开发
 bun run build    # 构建（含 tsc 类型检查）
 bun run preview  # 预览构建产物
 ```
 
-> 没跑第 1 步也能起，但中英文字体会回退到系统默认，看不到真实设计效果。
+应用使用相对资源路径，构建后的 `dist/` 可放在站点根目录或子目录（例如 `/pomodoro/`）。没有本地字体时直接使用系统回退字体，不请求外部字体服务。补齐字体后请重启开发服务器或重新构建。
 
 ## 计时回归测试
 
@@ -72,7 +72,7 @@ python tests/test_timer.py -v
 python3 -m venv .venv && .venv/bin/pip install fonttools brotli
 ```
 
-**改了中文文案后要重跑 `setup-fonts.sh`**，否则新增的字会因不在 subset 里而回退到系统字体（表现为同一行字号 / 字形不一致）。
+使用中文子集字体时，修改中文文案后请重跑 `setup-fonts.sh`，将新增的字加入子集。
 
 ## 设计语言
 

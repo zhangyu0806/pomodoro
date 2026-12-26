@@ -24,7 +24,7 @@ class TimerTest(unittest.TestCase):
         self.page = context.new_page()
         self.page.set_default_timeout(3000)
         # Serve only the local build. No dev server or external requests.
-        context.route("**/*", self.serve)
+        context.route("**/*", lambda route: self.serve(route, "http://localhost/"))
         start = datetime(2026, 1, 1, tzinfo=timezone.utc)
         self.clock = self.page.clock
         self.clock.install(time=start)
@@ -34,8 +34,11 @@ class TimerTest(unittest.TestCase):
         self.check("01:00", 0)
 
     @staticmethod
-    def serve(route):
-        name = route.request.url.removeprefix("http://localhost/") or "index.html"
+    def serve(route, base):
+        if not route.request.url.startswith(base):
+            route.abort()
+            return
+        name = route.request.url.removeprefix(base) or "index.html"
         path = (DIST / name).resolve()
         if path.is_relative_to(DIST) and path.is_file():
             route.fulfill(path=path)
@@ -52,6 +55,22 @@ class TimerTest(unittest.TestCase):
     def check_today(self, rounds, minutes):
         text = f"今日专注 {rounds} 轮 · {minutes} 分钟"
         expect(self.page.get_by_text(text, exact=True)).to_be_visible(timeout=1000)
+
+    def test_subdirectory_loads_only_available_local_assets(self):
+        base = "http://localhost/pomodoro/"
+        requests, errors = [], []
+        self.page.route("**/*", lambda route: self.serve(route, base))
+        self.page.on("request", lambda request: requests.append(request.url))
+        self.page.on("response", lambda response: errors.append(response.url) if response.status >= 400 else None)
+        self.page.goto(base)
+        self.check("01:00", 0)
+        self.page.evaluate("document.fonts.ready")
+        self.assertTrue(any(url.endswith(".css") for url in requests))
+        self.assertEqual([url for url in requests if not url.startswith(base)], [])
+        self.assertEqual(errors, [])
+        for url in requests:
+            if url.endswith(".woff2"):
+                self.assertTrue((DIST / url.removeprefix(base)).is_file())
 
     def test_credit_only_completed_focus_minutes_at_the_original_duration(self):
         self.check_today(0, 0)
