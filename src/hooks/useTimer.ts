@@ -3,6 +3,7 @@ import { readStorage, writeStorage } from "../storage";
 
 const KEY = "pomodoro:v1";
 const DEFAULTS = { focus: 25, short: 5, long: 15 };
+const LONG_BREAK_INTERVAL = 4;
 export type Mode = keyof typeof DEFAULTS;
 type Session = { durations: typeof DEFAULTS; timer: Timer };
 
@@ -18,6 +19,10 @@ type Timer = {
 function freshTimer(mode: Mode, minutes: number, rounds: number): Timer {
   const durationMs = minutes * 60_000;
   return { mode, durationMs, remainingMs: durationMs, deadline: null, rounds };
+}
+
+function start(timer: Timer, now: number): Timer {
+  return { ...timer, deadline: now + timer.remainingMs, paused: false };
 }
 
 function advance(timer: Timer, now: number): Timer {
@@ -63,6 +68,8 @@ export function useTimer() {
   const { mode, deadline, remainingMs, durationMs, rounds } = timer;
   const running = deadline !== null;
   const paused = !running && remainingMs > 0 && (timer.paused === true || remainingMs < durationMs);
+  const nextMode: Mode = mode !== "focus" ? "focus"
+    : rounds % LONG_BREAK_INTERVAL === 0 ? "long" : "short";
 
   // A suspended tab may wake before its storage events arrive.
   const sync = useCallback(() => {
@@ -89,6 +96,15 @@ export function useTimer() {
     }));
   }
 
+  function startNext() {
+    const now = Date.now();
+    setSession((state) => {
+      if (state.timer.remainingMs !== 0) return state;
+      const next = freshTimer(nextMode, state.durations[nextMode], state.timer.rounds);
+      return { ...state, timer: start(next, now) };
+    });
+  }
+
   function setDuration(mode: Mode, minutes: number) {
     setSession(({ durations, timer }) => ({
       durations: { ...durations, [mode]: minutes },
@@ -106,7 +122,7 @@ export function useTimer() {
       }
       const next = timer.remainingMs === 0
         ? freshTimer(timer.mode, durations[timer.mode], timer.rounds) : timer;
-      return { durations, timer: { ...next, deadline: now + next.remainingMs, paused: false } };
+      return { durations, timer: start(next, now) };
     });
   }
 
@@ -140,7 +156,7 @@ export function useTimer() {
   }, [deadline, sync]);
 
   return {
-    mode, rounds, running, paused, durations, switchMode, toggleTimer, setDuration,
+    mode, rounds, running, paused, durations, switchMode, toggleTimer, setDuration, nextMode, startNext,
     remaining: Math.ceil(remainingMs / 1000),
     progress: 1 - remainingMs / durationMs,
   };

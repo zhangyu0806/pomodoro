@@ -119,6 +119,28 @@ class TimerTest(unittest.TestCase):
         self.clock.fast_forward(59_000)
         self.check("00:00", 2)
 
+    def test_one_click_cycle_waits_for_user_and_offers_every_fourth_long_break(self):
+        self.page.get_by_role("slider").nth(1).press("Home")
+        self.page.get_by_role("slider").nth(2).press("Home")
+        self.page.get_by_role("slider").nth(2).press("ArrowRight")
+        self.click("开始")
+        for count in range(1, 6):
+            self.check("01:00", count - 1)
+            self.clock.fast_forward(60_000)
+            self.check("00:00", count)
+            if count == 4:
+                self.page.reload()
+            self.clock.fast_forward(180_000)
+            self.check("00:00", count)
+            mode, minutes = ("长休", 2) if count == 4 else ("短休", 1)
+            self.click(f"开始{mode}")
+            self.check(f"0{minutes}:00", count)
+            expect(self.page.get_by_role("status")).to_have_text(f"{mode}中")
+            self.clock.fast_forward(minutes * 60_000)
+            self.check("00:00", count)
+            self.click("开始专注")
+            expect(self.page.get_by_role("status")).to_have_text("专注中")
+
     def test_pause_keeps_subsecond_remainder(self):
         self.click("开始")
         self.clock.run_for(1_750)
@@ -223,6 +245,12 @@ class TimerTest(unittest.TestCase):
         expect(other).to_have_title("专注已完成 · 番茄钟")
         self.page.reload()
         self.check("00:00", 1)
+        other.get_by_role("button", name="开始短休").click()
+        expect(self.page).to_have_title("05:00 短休中 · 番茄钟")
+        self.clock.fast_forward(300_000)
+        self.check("00:00", 1)
+        self.click("开始专注")
+        expect(other).to_have_title("01:00 专注中 · 番茄钟")
 
     def test_stale_tab_cannot_finish_a_paused_round(self):
         # A suspended tab can miss the storage event and wake at the old deadline.

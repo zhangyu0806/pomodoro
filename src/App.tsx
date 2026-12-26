@@ -19,6 +19,7 @@ export default function App() {
   const { toggleTheme, theme } = usePreset();
   const {
     mode, rounds, running, paused, durations, switchMode, toggleTimer, setDuration, remaining, progress,
+    nextMode, startNext,
   } = useTimer();
   const time = format(remaining);
   const finished = remaining === 0;
@@ -75,8 +76,13 @@ export default function App() {
           </div>
         </div>
 
-        <div className="flex gap-3 mb-section-md">
-          <Button variant="cta" onClick={toggleTimer}>
+        <div className="flex flex-wrap justify-center gap-3 mb-section-md">
+          {finished && (
+            <Button variant="cta" onClick={startNext}>
+              开始{MODES[nextMode]}
+            </Button>
+          )}
+          <Button variant={finished ? "ghost" : "cta"} onClick={toggleTimer}>
             {running ? "暂停" : finished ? "重来" : "开始"}
           </Button>
           <Button variant="ghost" onClick={() => switchMode(mode)}>
