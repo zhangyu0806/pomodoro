@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { Button } from "./components/Button";
 import { usePreset } from "./hooks/usePreset";
 import { useTimer, type Mode } from "./hooks/useTimer";
@@ -17,8 +18,17 @@ function format(total: number): string {
 export default function App() {
   const { toggleTheme, theme } = usePreset();
   const {
-    mode, rounds, running, durations, switchMode, toggleTimer, setDuration, remaining, progress,
+    mode, rounds, running, paused, durations, switchMode, toggleTimer, setDuration, remaining, progress,
   } = useTimer();
+  const time = format(remaining);
+  const finished = remaining === 0;
+  const status = finished ? (mode === "focus" ? "专注已完成" : `${MODES[mode]}已结束`)
+    : running ? `${MODES[mode]}中` : paused ? `${MODES[mode]}已暂停` : MODES[mode];
+  const title = finished ? status : `${time} ${status}`;
+
+  useEffect(() => {
+    document.title = `${title} · 番茄钟`;
+  }, [title]);
 
   return (
     <div className="min-h-screen bg-[var(--color-bg)] text-[var(--color-text)]">
@@ -56,14 +66,18 @@ export default function App() {
           }}
         >
           <div className="grid place-items-center w-56 h-56 rounded-[var(--radius-full)] bg-[var(--color-surface)]">
-            <span className="type-display tabular-nums">{format(remaining)}</span>
-            <span className="type-label text-[var(--color-text-muted)] mt-1">{MODES[mode]}</span>
+            <span role="timer" aria-label={`${MODES[mode]}剩余时间`} aria-live="off" className="type-display tabular-nums">
+              {time}
+            </span>
+            <span role="status" aria-live="polite" aria-atomic="true" className="type-label text-[var(--color-text-muted)] mt-1">
+              {status}
+            </span>
           </div>
         </div>
 
         <div className="flex gap-3 mb-section-md">
           <Button variant="cta" onClick={toggleTimer}>
-            {running ? "暂停" : remaining === 0 ? "重来" : "开始"}
+            {running ? "暂停" : finished ? "重来" : "开始"}
           </Button>
           <Button variant="ghost" onClick={() => switchMode(mode)}>
             重置

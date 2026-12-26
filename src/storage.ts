@@ -10,7 +10,9 @@ export function readStorage(key: string): string | null {
 export function writeStorage(key: string, value: string) {
   try {
     window.localStorage.setItem(key, value);
+    return true;
   } catch {
     // The current tab still owns its in-memory state.
+    return false;
   }
 }

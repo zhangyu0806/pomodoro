@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { readStorage, writeStorage } from "../storage";
 
 const KEY = "pomodoro:v1";
@@ -11,6 +11,7 @@ type Timer = {
   durationMs: number;
   remainingMs: number;
   deadline: number | null;
+  paused?: boolean;
   rounds: number;
 };
 
@@ -35,9 +36,8 @@ function validMinutes(value: number) {
   return Number.isInteger(value) && value >= 1 && value <= 60;
 }
 
-function restore(): Session {
+function restore(raw: string | null): Session {
   const initial = { durations: DEFAULTS, timer: freshTimer("focus", DEFAULTS.focus, 0) };
-  const raw = readStorage(KEY);
   if (!raw) return initial;
   try {
     const { durations, timer }: Session = JSON.parse(raw);
@@ -57,23 +57,30 @@ function restore(): Session {
 }
 
 export function useTimer() {
-  const [{ durations, timer }, setSession] = useState(restore);
+  const [initial] = useState(() => readStorage(KEY));
+  const stored = useRef(initial);
+  const [{ durations, timer }, setSession] = useState(() => restore(initial));
   const { mode, deadline, remainingMs, durationMs, rounds } = timer;
   const running = deadline !== null;
+  const paused = !running && remainingMs > 0 && (timer.paused === true || remainingMs < durationMs);
+
+  // A suspended tab may wake before its storage events arrive.
+  const sync = useCallback(() => {
+    const raw = readStorage(KEY);
+    if (raw === stored.current) return false;
+    stored.current = raw;
+    setSession(restore(raw));
+    return true;
+  }, []);
 
   // A running timer is defined by its deadline. Avoid writing every display tick.
   const snapshot = JSON.stringify({
     durations, timer: { ...timer, remainingMs: running ? durationMs : remainingMs },
   });
-  useEffect(() => writeStorage(KEY, snapshot), [snapshot]);
-
   useEffect(() => {
-    const sync = (event: StorageEvent) => {
-      if (event.key === KEY || event.key === null) setSession(restore());
-    };
-    window.addEventListener("storage", sync);
-    return () => window.removeEventListener("storage", sync);
-  }, []);
+    if (sync() || stored.current === snapshot) return;
+    if (writeStorage(KEY, snapshot)) stored.current = snapshot;
+  }, [snapshot, sync]);
 
   function switchMode(next: Mode) {
     const now = Date.now();
@@ -94,39 +101,46 @@ export function useTimer() {
     const now = Date.now();
     setSession(({ timer, durations }) => {
       if (timer.deadline !== null) {
-        return { durations, timer: { ...advance(timer, now), deadline: null } };
+        const next = advance(timer, now);
+        return { durations, timer: { ...next, deadline: null, paused: next.remainingMs > 0 } };
       }
       const next = timer.remainingMs === 0
         ? freshTimer(timer.mode, durations[timer.mode], timer.rounds) : timer;
-      return { durations, timer: { ...next, deadline: now + next.remainingMs } };
+      return { durations, timer: { ...next, deadline: now + next.remainingMs, paused: false } };
     });
   }
 
   useEffect(() => {
-    if (deadline === null) return;
     let timeout: number;
     // The deadline measures elapsed time. Callbacks only refresh the display.
-    const refresh = () => {
+    const refresh = (event?: Event) => {
       window.clearTimeout(timeout);
       const now = Date.now();
+      const left = deadline === null ? 0 : deadline - now;
+      if (left > 0) timeout = window.setTimeout(refresh, left % 1000 || 1000);
+      if ((event || left <= 0) && sync()) return;
+      if (deadline === null) return;
       setSession((state) => state.timer.deadline === deadline
         ? { ...state, timer: advance(state.timer, now) }
         : state);
-      const left = deadline - now;
-      if (left > 0) timeout = window.setTimeout(refresh, left % 1000 || 1000);
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === KEY || event.key === null) sync();
     };
     refresh();
+    window.addEventListener("storage", onStorage);
     document.addEventListener("visibilitychange", refresh);
     window.addEventListener("pageshow", refresh);
     return () => {
       window.clearTimeout(timeout);
+      window.removeEventListener("storage", onStorage);
       document.removeEventListener("visibilitychange", refresh);
       window.removeEventListener("pageshow", refresh);
     };
-  }, [deadline]);
+  }, [deadline, sync]);
 
   return {
-    mode, rounds, running, durations, switchMode, toggleTimer, setDuration,
+    mode, rounds, running, paused, durations, switchMode, toggleTimer, setDuration,
     remaining: Math.ceil(remainingMs / 1000),
     progress: 1 - remainingMs / durationMs,
   };

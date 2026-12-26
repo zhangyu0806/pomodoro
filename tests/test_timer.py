@@ -49,6 +49,42 @@ class TimerTest(unittest.TestCase):
         expect(self.page.locator(".type-display")).to_have_text(display, timeout=1000)
         expect(self.page.get_by_text(f"已完成 {rounds} 个专注", exact=True)).to_be_visible(timeout=1000)
 
+    def test_title_and_live_status_follow_transitions_only(self):
+        status = self.page.get_by_role("status")
+        expect(status).to_have_text("专注", timeout=1000)
+        expect(status).to_have_attribute("aria-live", "polite")
+        expect(status).to_have_attribute("aria-atomic", "true")
+        expect(self.page.get_by_role("timer", name="专注剩余时间")).to_have_attribute("aria-live", "off")
+        self.click("开始")
+        expect(self.page).to_have_title("01:00 专注中 · 番茄钟")
+        expect(status).to_have_text("专注中")
+        self.clock.run_for(250)
+        self.click("暂停")
+        expect(self.page).to_have_title("01:00 专注已暂停 · 番茄钟")
+        self.clock.fast_forward(90_000)
+        self.page.reload()
+        expect(status).to_have_text("专注已暂停")
+        self.click("开始")
+        expect(status).to_have_text("专注中")
+        status.evaluate("""node => {
+            window.updates = [];
+            new MutationObserver(() => updates.push(node.textContent))
+                .observe(node, {subtree: true, childList: true, characterData: true});
+        }""")
+        self.clock.run_for(2_000)
+        expect(self.page).to_have_title("00:58 专注中 · 番茄钟")
+        self.clock.fast_forward(57_750)
+        self.check("00:00", 1)
+        expect(self.page).to_have_title("专注已完成 · 番茄钟")
+        self.page.evaluate("window.dispatchEvent(new Event('pageshow'))")
+        self.page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        self.assertEqual(self.page.evaluate("updates"), ["专注已完成"])
+        self.click("重来")
+        expect(self.page).to_have_title("01:00 专注中 · 番茄钟")
+        self.click("重置")
+        expect(status).to_have_text("专注")
+        expect(self.page).to_have_title("01:00 专注 · 番茄钟")
+
     def test_delayed_tick_and_visibility_restore(self):
         self.click("开始")
         self.clock.fast_forward(45_000)  # Background throttling: just one timer callback.
@@ -95,6 +131,21 @@ class TimerTest(unittest.TestCase):
         self.clock.fast_forward(58_000)
         self.check("00:00", 1)
 
+    def test_pause_at_start_and_after_deadline(self):
+        self.click("开始")
+        self.click("暂停")
+        self.page.reload()
+        expect(self.page.get_by_role("status")).to_have_text("专注已暂停")
+        self.click("开始")
+        now = self.page.evaluate("Date.now()")
+        self.clock.set_system_time(datetime.fromtimestamp(now / 1000 + 60, timezone.utc))
+        self.click("暂停")  # The deadline passed before the timeout ran.
+        self.check("00:00", 1)
+        expect(self.page.get_by_role("status")).to_have_text("专注已完成")
+        self.clock.fast_forward(60_000)
+        self.page.reload()
+        self.check("00:00", 1)
+
     def test_reset_and_breaks_do_not_credit_focus(self):
         self.click("开始")
         self.clock.run_for(1_000)
@@ -107,6 +158,8 @@ class TimerTest(unittest.TestCase):
             self.click("开始")
             self.clock.fast_forward(minutes * 60_000)
             self.check("00:00", 0)
+            expect(self.page.get_by_role("status")).to_have_text(f"{mode}已结束")
+            expect(self.page).to_have_title(f"{mode}已结束 · 番茄钟")
 
     def test_reload_preserves_running_round_and_next_duration(self):
         self.click("开始")
@@ -144,8 +197,10 @@ class TimerTest(unittest.TestCase):
         self.clock.fast_forward(180_000)
         self.page.goto("http://localhost/")
         self.check("00:00", 1)
+        expect(self.page).to_have_title("专注已完成 · 番茄钟")
         self.page.reload()
         self.check("00:00", 1)
+        expect(self.page.get_by_role("status")).to_have_text("专注已完成")
         self.click("重置")
         self.page.reload()
         self.check("01:00", 1)
@@ -165,8 +220,32 @@ class TimerTest(unittest.TestCase):
         self.clock.fast_forward(40_000)
         self.check("00:00", 1)
         expect(other.get_by_text("已完成 1 个专注", exact=True)).to_be_visible()
+        expect(other).to_have_title("专注已完成 · 番茄钟")
         self.page.reload()
         self.check("00:00", 1)
+
+    def test_stale_tab_cannot_finish_a_paused_round(self):
+        # A suspended tab can miss the storage event and wake at the old deadline.
+        self.page.add_init_script("""window.addEventListener('storage',
+            event => event.stopImmediatePropagation(), true)""")
+        self.page.reload()
+        self.click("开始")
+        self.clock.fast_forward(20_000)
+        other = self.page.context.new_page()
+        other.goto("http://localhost/")
+        other.get_by_role("button", name="暂停").click()
+        expect(self.page.get_by_role("button", name="暂停")).to_be_visible()
+        self.clock.fast_forward(40_000)
+        self.check("00:40", 0)
+        expect(self.page).to_have_title("00:40 专注已暂停 · 番茄钟")
+        other.reload()
+        expect(other.get_by_role("status")).to_have_text("专注已暂停")
+        other.get_by_role("button", name="开始").click()
+        self.page.evaluate("window.dispatchEvent(new Event('pageshow'))")
+        expect(self.page).to_have_title("00:40 专注中 · 番茄钟")
+        self.clock.fast_forward(40_000)
+        self.check("00:00", 1)
+        expect(other.get_by_text("已完成 1 个专注", exact=True)).to_be_visible()
 
     def test_invalid_or_unavailable_storage_does_not_break_timer(self):
         self.page.evaluate("localStorage.setItem('pomodoro:v1', '{broken')")
