@@ -181,6 +181,23 @@ class TimerTest(unittest.TestCase):
         expect(self.page.get_by_role("button", name="开始短休")).to_be_in_viewport(ratio=1)
         self.assertEqual(self.page.evaluate("document.documentElement.scrollWidth"), 320)
 
+    def test_theme_changes_sync_without_touching_the_shared_timer(self):
+        other = self.page.context.new_page()
+        other.goto("http://localhost/")
+        self.click("开始")
+        self.clock.fast_forward(12_000)
+        self.check("00:48", 0)
+        before = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
+        self.click("切到暗色")
+        expect(other.locator("html")).to_have_attribute("data-theme", "dark")
+        other.reload()
+        expect(other.locator("html")).to_have_attribute("data-theme", "dark")
+        other.get_by_role("button", name="切到亮色").click()
+        expect(self.page.locator("html")).to_have_attribute("data-theme", "light")
+        self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), before)
+        self.clock.fast_forward(48_000)
+        self.check("00:00", 1)
+
     def test_delayed_tick_and_visibility_restore(self):
         self.click("开始")
         self.clock.fast_forward(45_000)  # Background throttling: just one timer callback.
