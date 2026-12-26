@@ -19,7 +19,7 @@ export default function App() {
   const { toggleTheme, theme } = usePreset();
   const {
     mode, rounds, running, paused, durations, switchMode, toggleTimer, setDuration, remaining, progress,
-    nextMode, startNext,
+    nextMode, startNext, resetDurations, durationChanged, hasCustomDurations,
   } = useTimer();
   const time = format(remaining);
   const finished = remaining === 0;
@@ -106,6 +106,9 @@ export default function App() {
                 min={1}
                 max={60}
                 value={durations[m]}
+                aria-label={`${MODES[m]}时长`}
+                aria-valuetext={`${durations[m]} 分钟`}
+                aria-describedby={mode === m && durationChanged ? "next-duration" : undefined}
                 onChange={(e) => setDuration(m, Number(e.target.value))}
                 className="flex-1 accent-[var(--color-accent)]"
               />
@@ -115,6 +118,20 @@ export default function App() {
             </label>
           ))}
         </div>
+        {(durationChanged || hasCustomDurations) && (
+          <div className="mt-4 flex w-full flex-wrap items-center justify-between gap-2">
+            {durationChanged && (
+              <span id="next-duration" className="type-body-sm text-[var(--color-text-muted)]">
+                下轮{MODES[mode]} {durations[mode]} 分钟
+              </span>
+            )}
+            {hasCustomDurations && (
+              <Button variant="ghost" onClick={resetDurations} className="ml-auto">
+                恢复默认时长
+              </Button>
+            )}
+          </div>
+        )}
       </main>
     </div>
   );

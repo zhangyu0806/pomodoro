@@ -25,6 +25,14 @@ function start(timer: Timer, now: number): Timer {
   return { ...timer, deadline: now + timer.remainingMs, paused: false };
 }
 
+function configure(timer: Timer, durations: Session["durations"]): Session {
+  const idle = timer.deadline === null && !timer.paused && timer.remainingMs === timer.durationMs;
+  return {
+    durations,
+    timer: idle ? freshTimer(timer.mode, durations[timer.mode], timer.rounds) : timer,
+  };
+}
+
 function advance(timer: Timer, now: number): Timer {
   if (timer.deadline === null) return timer;
   const remainingMs = Math.max(0, Math.min(timer.remainingMs, timer.deadline - now));
@@ -106,11 +114,11 @@ export function useTimer() {
   }
 
   function setDuration(mode: Mode, minutes: number) {
-    setSession(({ durations, timer }) => ({
-      durations: { ...durations, [mode]: minutes },
-      timer: mode === timer.mode && timer.deadline === null
-        ? freshTimer(mode, minutes, timer.rounds) : timer,
-    }));
+    setSession(({ durations, timer }) => configure(timer, { ...durations, [mode]: minutes }));
+  }
+
+  function resetDurations() {
+    setSession(({ timer }) => configure(timer, DEFAULTS));
   }
 
   function toggleTimer() {
@@ -156,7 +164,9 @@ export function useTimer() {
   }, [deadline, sync]);
 
   return {
-    mode, rounds, running, paused, durations, switchMode, toggleTimer, setDuration, nextMode, startNext,
+    mode, rounds, running, paused, durations, switchMode, toggleTimer, setDuration, resetDurations,
+    nextMode, startNext, durationChanged: durations[mode] * 60_000 !== durationMs,
+    hasCustomDurations: (Object.keys(DEFAULTS) as Mode[]).some((m) => durations[m] !== DEFAULTS[m]),
     remaining: Math.ceil(remainingMs / 1000),
     progress: 1 - remainingMs / durationMs,
   };
