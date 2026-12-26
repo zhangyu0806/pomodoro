@@ -19,7 +19,7 @@ class TimerTest(unittest.TestCase):
         cls.addClassCleanup(cls.browser.close)
 
     def setUp(self):
-        context = self.browser.new_context()
+        context = self.browser.new_context(timezone_id="Asia/Taipei")
         self.addCleanup(context.close)
         self.page = context.new_page()
         self.page.set_default_timeout(3000)
@@ -47,7 +47,85 @@ class TimerTest(unittest.TestCase):
 
     def check(self, display, rounds):
         expect(self.page.locator(".type-display")).to_have_text(display, timeout=1000)
-        expect(self.page.get_by_text(f"已完成 {rounds} 个专注", exact=True)).to_be_visible(timeout=1000)
+        expect(self.page.get_by_text(f"累计 {rounds} 轮", exact=True)).to_be_visible(timeout=1000)
+
+    def check_today(self, rounds, minutes):
+        text = f"今日专注 {rounds} 轮 · {minutes} 分钟"
+        expect(self.page.get_by_text(text, exact=True)).to_be_visible(timeout=1000)
+
+    def test_credit_only_completed_focus_minutes_at_the_original_duration(self):
+        self.check_today(0, 0)
+        self.click("开始")
+        self.page.get_by_role("slider").first.press("ArrowRight")
+        self.clock.fast_forward(60_000)
+        self.check_today(1, 1)
+        self.click("开始短休")
+        self.clock.fast_forward(300_000)
+        self.check_today(1, 1)
+        self.click("开始专注")
+        self.clock.fast_forward(45_000)
+        self.click("暂停")
+        self.clock.fast_forward(120_000)
+        self.check_today(1, 1)
+        self.click("开始")
+        self.clock.fast_forward(75_000)
+        self.check_today(2, 3)
+        self.click("重置")
+        self.page.reload()
+        self.check("02:00", 2)
+        self.check_today(2, 3)
+
+    def test_cross_midnight_and_paused_day_rollover(self):
+        # 23:58:30 in Taipei. First focus ends today, second ends tomorrow.
+        self.clock.set_system_time(datetime(2026, 1, 1, 15, 58, 30, tzinfo=timezone.utc))
+        self.click("开始")
+        self.clock.fast_forward(60_000)
+        self.check_today(1, 1)
+        self.click("重来")
+        self.clock.fast_forward(30_000)
+        self.check("00:30", 1)
+        self.check_today(0, 0)
+        self.clock.fast_forward(30_000)
+        self.check("00:00", 2)
+        self.check_today(1, 1)
+        self.click("重来")
+        self.clock.fast_forward(5_000)
+        self.click("暂停")
+        self.clock.fast_forward(24 * 60 * 60_000)
+        self.check("00:55", 2)
+        self.check_today(0, 0)
+
+    def test_reopen_after_midnight_credits_yesterdays_deadline_only_once(self):
+        self.clock.set_system_time(datetime(2026, 1, 1, 15, 58, 30, tzinfo=timezone.utc))
+        self.click("开始")
+        self.page.goto("about:blank")
+        self.clock.fast_forward(180_000)
+        self.page.goto("http://localhost/")
+        self.check("00:00", 1)
+        self.check_today(0, 0)
+        self.page.reload()
+        self.check("00:00", 1)
+        self.click("重来")
+        self.clock.fast_forward(60_000)
+        self.check("00:00", 2)
+        self.check_today(1, 1)
+
+    def test_old_or_invalid_daily_totals_do_not_erase_lifetime_count(self):
+        for daily in [None, {"day": "2026-1-1", "rounds": 5, "minutes": -3}]:
+            self.page.evaluate("""daily => {
+                const save = JSON.parse(localStorage.getItem('pomodoro:v1'));
+                save.timer.rounds = 7;
+                if (daily) save.timer.daily = daily;
+                else delete save.timer.daily;
+                localStorage.setItem('pomodoro:v1', JSON.stringify(save));
+            }""", daily)
+            self.page.reload()
+            self.check("01:00", 7)
+            self.check_today(0, 0)
+        self.click("开始")
+        self.clock.fast_forward(60_000)
+        self.check("00:00", 8)
+        self.check_today(1, 1)
 
     def test_title_and_live_status_follow_transitions_only(self):
         status = self.page.get_by_role("status")
@@ -281,7 +359,8 @@ class TimerTest(unittest.TestCase):
         expect(other.get_by_role("button", name="暂停")).to_be_visible()
         self.clock.fast_forward(40_000)
         self.check("00:00", 1)
-        expect(other.get_by_text("已完成 1 个专注", exact=True)).to_be_visible()
+        expect(other.get_by_text("累计 1 轮", exact=True)).to_be_visible()
+        expect(other.get_by_text("今日专注 1 轮 · 1 分钟", exact=True)).to_be_visible()
         expect(other).to_have_title("专注已完成 · 番茄钟")
         self.page.reload()
         self.check("00:00", 1)
@@ -313,7 +392,8 @@ class TimerTest(unittest.TestCase):
         expect(self.page).to_have_title("00:40 专注中 · 番茄钟")
         self.clock.fast_forward(40_000)
         self.check("00:00", 1)
-        expect(other.get_by_text("已完成 1 个专注", exact=True)).to_be_visible()
+        expect(other.get_by_text("累计 1 轮", exact=True)).to_be_visible()
+        self.check_today(1, 1)
 
     def test_invalid_or_unavailable_storage_does_not_break_timer(self):
         self.page.evaluate("localStorage.setItem('pomodoro:v1', '{broken')")

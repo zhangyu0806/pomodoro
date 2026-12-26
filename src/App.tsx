@@ -19,7 +19,7 @@ export default function App() {
   const { toggleTheme, theme } = usePreset();
   const {
     mode, rounds, running, paused, durations, switchMode, toggleTimer, setDuration, remaining, progress,
-    nextMode, startNext, resetDurations, durationChanged, hasCustomDurations,
+    nextMode, startNext, resetDurations, durationChanged, hasCustomDurations, today,
   } = useTimer();
   const time = format(remaining);
   const finished = remaining === 0;
@@ -76,7 +76,7 @@ export default function App() {
           </div>
         </div>
 
-        <div className="flex flex-wrap justify-center gap-3 mb-section-md">
+        <div className="flex flex-wrap justify-center gap-3 mb-4">
           {finished && (
             <Button variant="cta" onClick={startNext}>
               开始{MODES[nextMode]}
@@ -90,11 +90,18 @@ export default function App() {
           </Button>
         </div>
 
-        <div className="w-full flex items-center justify-between pb-2 mb-4 border-b-[1.5px] border-[var(--color-border)]">
-          <span className="type-h3">时长设置</span>
-          <span className="type-body-sm text-[var(--color-text-muted)]">
-            已完成 {rounds} 个专注
-          </span>
+        <div className="flex flex-wrap justify-center gap-x-4 gap-y-1 mb-section-md type-body-sm tabular-nums text-[var(--color-text-muted)]">
+          <span>今日专注 {today.rounds} 轮 · {today.minutes} 分钟</span>
+          <span>累计 {rounds} 轮</span>
+        </div>
+
+        <div className="w-full flex items-center justify-between gap-2 pb-2 mb-4 border-b-[1.5px] border-[var(--color-border)]">
+          <h2 className="type-h3">时长设置</h2>
+          {durationChanged && (
+            <span id="next-duration" className="type-body-sm text-[var(--color-text-muted)]">
+              下轮{MODES[mode]} {durations[mode]} 分钟
+            </span>
+          )}
         </div>
 
         <div className="w-full grid gap-4">
@@ -118,19 +125,10 @@ export default function App() {
             </label>
           ))}
         </div>
-        {(durationChanged || hasCustomDurations) && (
-          <div className="mt-4 flex w-full flex-wrap items-center justify-between gap-2">
-            {durationChanged && (
-              <span id="next-duration" className="type-body-sm text-[var(--color-text-muted)]">
-                下轮{MODES[mode]} {durations[mode]} 分钟
-              </span>
-            )}
-            {hasCustomDurations && (
-              <Button variant="ghost" onClick={resetDurations} className="ml-auto">
-                恢复默认时长
-              </Button>
-            )}
-          </div>
+        {hasCustomDurations && (
+          <Button variant="ghost" onClick={resetDurations} className="mt-4 ml-auto">
+            恢复默认时长
+          </Button>
         )}
       </main>
     </div>
