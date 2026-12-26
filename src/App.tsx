@@ -45,8 +45,8 @@ export default function App() {
         </Button>
       </header>
 
-      <main className="max-w-[34rem] mx-auto px-6 py-section-md [@media(max-height:42rem)]:py-r3 flex flex-col items-center">
-        <div className="flex border-[1.5px] border-[var(--color-border)] rounded-[var(--radius-button)] overflow-hidden mb-section-sm">
+      <main className="max-w-[34rem] mx-auto px-6 py-section-md [@media(max-height:42rem)]:py-r3 flex flex-col items-center compact:grid compact:grid-cols-[12rem_1fr] compact:gap-x-r3 compact:justify-items-center">
+        <div className="flex border-[1.5px] border-[var(--color-border)] rounded-[var(--radius-button)] overflow-hidden mb-section-sm compact:mb-0">
           {(Object.keys(MODES) as Mode[]).map((m) => (
             <button
               key={m}
@@ -65,12 +65,12 @@ export default function App() {
         </div>
 
         <div
-          className="relative grid place-items-center w-64 h-64 rounded-[var(--radius-full)] mb-section-sm [@media(max-height:42rem)]:mb-r3"
+          className="relative grid place-items-center size-64 rounded-[var(--radius-full)] mb-section-sm [@media(max-height:42rem)]:mb-r3 compact:row-[1/4] compact:col-start-1 compact:size-48 compact:[--text-4xl:var(--text-3xl)]"
           style={{
             background: `conic-gradient(var(--color-accent) ${progress * 360}deg, var(--color-surface-raised, var(--color-border)) 0deg)`,
           }}
         >
-          <div className="grid content-center place-items-center w-56 h-56 rounded-[var(--radius-full)] bg-[var(--color-surface)]">
+          <div className="grid content-center place-items-center size-56 compact:size-42 rounded-[var(--radius-full)] bg-[var(--color-surface)]">
             <span role="timer" aria-label={`${MODES[mode]}剩余时间`} aria-live="off" className="type-display tabular-nums">
               {time}
             </span>
@@ -80,7 +80,7 @@ export default function App() {
           </div>
         </div>
 
-        <div className="flex flex-wrap justify-center gap-3 mb-4">
+        <div className="flex flex-wrap justify-center gap-3 mb-4 compact:mb-0">
           <Button ref={primaryAction} variant="cta" onClick={finished ? startNext : toggleTimer}>
             {action}
           </Button>
@@ -97,7 +97,7 @@ export default function App() {
           </Button>
         </div>
 
-        <div className="flex flex-wrap justify-center gap-x-4 gap-y-1 mb-section-md type-body-sm tabular-nums text-[var(--color-text-muted)]">
+        <div className="flex flex-wrap justify-center gap-x-4 gap-y-1 mb-section-md compact:mb-r3 type-body-sm tabular-nums text-[var(--color-text-muted)]">
           <span>今日专注 {today.rounds} 轮 · {today.minutes} 分钟</span>
           <span>累计 {rounds} 轮</span>
           {storageError && (
@@ -105,7 +105,7 @@ export default function App() {
           )}
         </div>
 
-        <div className="w-full flex items-center justify-between gap-2 pb-2 mb-4 border-b-[1.5px] border-[var(--color-border)]">
+        <div className="w-full compact:col-span-2 compact:mt-r3 flex items-center justify-between gap-2 pb-2 mb-4 border-b-[1.5px] border-[var(--color-border)]">
           <h2 className="type-h3">时长设置</h2>
           {durationChanged && (
             <span id="next-duration" className="type-body-sm text-[var(--color-text-muted)]">
@@ -114,7 +114,7 @@ export default function App() {
           )}
         </div>
 
-        <div className="w-full grid gap-4">
+        <div className="w-full compact:col-span-2 grid gap-4">
           {(Object.keys(MODES) as Mode[]).map((m) => (
             <div key={m} className="flex items-center gap-3">
               <label htmlFor={`duration-${m}`} className="type-body-sm w-10">{MODES[m]}</label>
@@ -136,7 +136,7 @@ export default function App() {
           ))}
         </div>
         {hasCustomDurations && (
-          <Button variant="ghost" className="mt-4 ml-auto" onClick={() => {
+          <Button variant="ghost" className="mt-4 ml-auto compact:col-span-2" onClick={() => {
             resetDurations();
             focusDuration.current?.focus();
           }}>

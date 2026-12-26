@@ -181,6 +181,23 @@ class TimerTest(unittest.TestCase):
         expect(self.page.get_by_role("button", name="开始短休")).to_be_in_viewport(ratio=1)
         self.assertEqual(self.page.evaluate("document.documentElement.scrollWidth"), 320)
 
+    def test_landscape_rotation_keeps_timer_and_actions_together(self):
+        self.click("开始")
+        self.clock.fast_forward(18_000)
+        self.page.set_viewport_size({"width": 568, "height": 320})
+        self.page.evaluate("window.scrollTo(0, 0)")
+        self.check("00:42", 0)
+        expect(self.page.get_by_role("timer")).to_be_in_viewport(ratio=1)
+        expect(self.page.get_by_role("button", name="暂停")).to_be_in_viewport(ratio=1)
+        self.clock.fast_forward(42_000)
+        for label in ("开始短休", "重来", "重置"):
+            expect(self.page.get_by_role("button", name=label)).to_be_in_viewport(ratio=1)
+        self.assertEqual(self.page.evaluate("document.documentElement.scrollWidth"), 568)
+        self.click("开始短休")
+        self.page.set_viewport_size({"width": 320, "height": 568})
+        self.check("05:00", 1)
+        expect(self.page.get_by_role("button", name="暂停")).to_be_in_viewport(ratio=1)
+
     def test_theme_changes_sync_without_touching_the_shared_timer(self):
         other = self.page.context.new_page()
         other.goto("http://localhost/")

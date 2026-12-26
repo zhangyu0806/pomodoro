@@ -2,6 +2,12 @@
 @import "tailwindcss";
 @import "./theme.css";
 
+@custom-variant compact {
+  @media (min-width: 34rem) and (max-height: 32rem) {
+    @slot;
+  }
+}
+
 /* 自托管英文字体 @font-face（文件在 public/fonts，运行时加载）。
    url() 用绝对路径，Vite 构建期不解析、运行时由浏览器从 public 取。 */
 @font-face { font-family: "Geist"; font-weight: 400; font-display: swap; src: url("/fonts/Geist-Regular.woff2") format("woff2"); }
