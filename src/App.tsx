@@ -1,13 +1,11 @@
-import { useEffect, useState } from "react";
 import { Button } from "./components/Button";
 import { usePreset } from "./hooks/usePreset";
+import { useTimer, type Mode } from "./hooks/useTimer";
 
-type Mode = "focus" | "short" | "long";
-
-const MODES: Record<Mode, { label: string; minutes: number }> = {
-  focus: { label: "专注", minutes: 25 },
-  short: { label: "短休", minutes: 5 },
-  long: { label: "长休", minutes: 15 },
+const MODES: Record<Mode, string> = {
+  focus: "专注",
+  short: "短休",
+  long: "长休",
 };
 
 function format(total: number): string {
@@ -16,74 +14,11 @@ function format(total: number): string {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
-type Timer = {
-  mode: Mode;
-  durationMs: number;
-  remainingMs: number;
-  deadline: number | null;
-  rounds: number;
-};
-
-function freshTimer(mode: Mode, minutes: number, rounds: number): Timer {
-  const durationMs = minutes * 60_000;
-  return { mode, durationMs, remainingMs: durationMs, deadline: null, rounds };
-}
-
-function advance(timer: Timer, now: number): Timer {
-  if (timer.deadline === null) return timer;
-  const remainingMs = Math.max(0, Math.min(timer.remainingMs, timer.deadline - now));
-  if (remainingMs > 0) return { ...timer, remainingMs };
-  return {
-    ...timer,
-    remainingMs: 0,
-    deadline: null,
-    rounds: timer.rounds + (timer.mode === "focus" ? 1 : 0),
-  };
-}
-
 export default function App() {
   const { toggleTheme, theme } = usePreset();
-  const [durations, setDurations] = useState({ focus: 25, short: 5, long: 15 });
-  const [timer, setTimer] = useState(() => freshTimer("focus", durations.focus, 0));
-  const { mode, remainingMs, durationMs, deadline, rounds } = timer;
-  const running = deadline !== null;
-  const remaining = Math.ceil(remainingMs / 1000);
-  const progress = 1 - remainingMs / durationMs;
-
-  function switchMode(next: Mode) {
-    const now = Date.now();
-    setTimer((t) => freshTimer(next, durations[next], advance(t, now).rounds));
-  }
-
-  function toggleTimer() {
-    const now = Date.now();
-    setTimer((t) => {
-      if (t.deadline !== null) return { ...advance(t, now), deadline: null };
-      const next = t.remainingMs === 0 ? freshTimer(t.mode, durations[t.mode], t.rounds) : t;
-      return { ...next, deadline: now + next.remainingMs };
-    });
-  }
-
-  useEffect(() => {
-    if (deadline === null) return;
-    let timeout: number;
-    // The deadline measures elapsed time. Callbacks only refresh the display.
-    const refresh = () => {
-      window.clearTimeout(timeout);
-      const now = Date.now();
-      setTimer((t) => (t.deadline === deadline ? advance(t, now) : t));
-      const left = deadline - now;
-      if (left > 0) timeout = window.setTimeout(refresh, left % 1000 || 1000);
-    };
-    refresh();
-    document.addEventListener("visibilitychange", refresh);
-    window.addEventListener("pageshow", refresh);
-    return () => {
-      window.clearTimeout(timeout);
-      document.removeEventListener("visibilitychange", refresh);
-      window.removeEventListener("pageshow", refresh);
-    };
-  }, [deadline]);
+  const {
+    mode, rounds, running, durations, switchMode, toggleTimer, setDuration, remaining, progress,
+  } = useTimer();
 
   return (
     <div className="min-h-screen bg-[var(--color-bg)] text-[var(--color-text)]">
@@ -109,7 +44,7 @@ export default function App() {
                   : "bg-transparent text-[var(--color-text-muted)] hover:text-[var(--color-text)]")
               }
             >
-              {MODES[m].label}
+              {MODES[m]}
             </button>
           ))}
         </div>
@@ -122,7 +57,7 @@ export default function App() {
         >
           <div className="grid place-items-center w-56 h-56 rounded-[var(--radius-full)] bg-[var(--color-surface)]">
             <span className="type-display tabular-nums">{format(remaining)}</span>
-            <span className="type-label text-[var(--color-text-muted)] mt-1">{MODES[mode].label}</span>
+            <span className="type-label text-[var(--color-text-muted)] mt-1">{MODES[mode]}</span>
           </div>
         </div>
 
@@ -145,17 +80,13 @@ export default function App() {
         <div className="w-full grid gap-4">
           {(Object.keys(MODES) as Mode[]).map((m) => (
             <label key={m} className="flex items-center gap-4">
-              <span className="type-body-sm w-12">{MODES[m].label}</span>
+              <span className="type-body-sm w-12">{MODES[m]}</span>
               <input
                 type="range"
                 min={1}
                 max={60}
                 value={durations[m]}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  setDurations((d) => ({ ...d, [m]: v }));
-                  if (m === mode && !running) setTimer((t) => freshTimer(m, v, t.rounds));
-                }}
+                onChange={(e) => setDuration(m, Number(e.target.value))}
                 className="flex-1 accent-[var(--color-accent)]"
               />
               <span className="type-body-sm tabular-nums w-14 text-right text-[var(--color-text-muted)]">

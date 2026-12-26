@@ -19,11 +19,12 @@ class TimerTest(unittest.TestCase):
         cls.addClassCleanup(cls.browser.close)
 
     def setUp(self):
-        self.page = self.browser.new_page()
-        self.addCleanup(self.page.close)
+        context = self.browser.new_context()
+        self.addCleanup(context.close)
+        self.page = context.new_page()
         self.page.set_default_timeout(3000)
         # Serve only the local build. No dev server or external requests.
-        self.page.route("**/*", self.serve)
+        context.route("**/*", self.serve)
         start = datetime(2026, 1, 1, tzinfo=timezone.utc)
         self.clock = self.page.clock
         self.clock.install(time=start)
@@ -106,6 +107,85 @@ class TimerTest(unittest.TestCase):
             self.click("开始")
             self.clock.fast_forward(minutes * 60_000)
             self.check("00:00", 0)
+
+    def test_reload_preserves_running_round_and_next_duration(self):
+        self.click("开始")
+        self.clock.fast_forward(12_000)
+        self.page.get_by_role("slider").first.press("ArrowRight")
+        self.page.reload()
+        self.check("00:48", 0)
+        self.clock.fast_forward(48_000)
+        self.check("00:00", 1)
+        self.page.reload()
+        self.check("00:00", 1)
+        self.click("重来")
+        self.check("02:00", 1)
+
+    def test_paused_break_survives_reopening(self):
+        self.click("短休")
+        self.page.get_by_role("slider").nth(1).press("Home")
+        self.click("开始")
+        self.clock.fast_forward(1_750)
+        self.click("暂停")
+        self.page.goto("about:blank")
+        self.clock.fast_forward(120_000)
+        self.page.goto("http://localhost/")
+        self.check("00:59", 0)
+        expect(self.page.get_by_role("button", name="短休")).to_have_attribute("aria-pressed", "true")
+        self.click("开始")
+        self.clock.run_for(250)
+        self.check("00:58", 0)
+        self.clock.fast_forward(58_000)
+        self.check("00:00", 0)
+
+    def test_expiration_while_away_is_counted_once(self):
+        self.click("开始")
+        self.page.goto("about:blank")
+        self.clock.fast_forward(180_000)
+        self.page.goto("http://localhost/")
+        self.check("00:00", 1)
+        self.page.reload()
+        self.check("00:00", 1)
+        self.click("重置")
+        self.page.reload()
+        self.check("01:00", 1)
+
+    def test_tabs_share_pause_and_completion(self):
+        other = self.page.context.new_page()
+        other.goto("http://localhost/")
+        self.click("开始")
+        expect(other.get_by_role("button", name="暂停")).to_be_visible()
+        self.clock.fast_forward(20_000)
+        other.get_by_role("button", name="暂停").click()
+        expect(self.page.get_by_role("button", name="开始")).to_be_visible()
+        self.clock.fast_forward(60_000)
+        self.check("00:40", 0)
+        self.click("开始")
+        expect(other.get_by_role("button", name="暂停")).to_be_visible()
+        self.clock.fast_forward(40_000)
+        self.check("00:00", 1)
+        expect(other.get_by_text("已完成 1 个专注", exact=True)).to_be_visible()
+        self.page.reload()
+        self.check("00:00", 1)
+
+    def test_invalid_or_unavailable_storage_does_not_break_timer(self):
+        self.page.evaluate("localStorage.setItem('pomodoro:v1', '{broken')")
+        self.page.reload()
+        self.check("25:00", 0)
+        self.page.evaluate("""() => {
+            const stored = JSON.parse(localStorage.getItem("pomodoro:v1"));
+            stored.durations.focus = -2;
+            localStorage.setItem("pomodoro:v1", JSON.stringify(stored));
+        }""")
+        self.page.reload()
+        self.check("25:00", 0)
+        self.page.add_init_script("""Object.defineProperty(window, "localStorage", {
+            get() { throw new DOMException("Blocked", "SecurityError"); }
+        })""")
+        self.page.reload()
+        self.click("开始")
+        self.clock.fast_forward(2_000)
+        self.check("24:58", 0)
 
 
 if __name__ == "__main__":

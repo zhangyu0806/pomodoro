@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { readStorage, writeStorage } from "../storage";
 
 export const PRESETS = ["editorial", "brutalist", "warm", "dark"] as const;
 export const THEMES = ["light", "dark"] as const;
@@ -10,8 +11,7 @@ const PRESET_KEY = "dl-preset";
 const THEME_KEY = "dl-theme";
 
 function read<T extends string>(key: string, fallback: T, allowed: readonly T[]): T {
-  if (typeof window === "undefined") return fallback;
-  const v = window.localStorage.getItem(key) as T | null;
+  const v = readStorage(key) as T | null;
   return v && allowed.includes(v) ? v : fallback;
 }
 
@@ -23,8 +23,8 @@ export function usePreset() {
     const root = document.documentElement;
     root.setAttribute("data-preset", preset);
     root.setAttribute("data-theme", theme);
-    window.localStorage.setItem(PRESET_KEY, preset);
-    window.localStorage.setItem(THEME_KEY, theme);
+    writeStorage(PRESET_KEY, preset);
+    writeStorage(THEME_KEY, theme);
   }, [preset, theme]);
 
   const toggleTheme = useCallback(() => {
