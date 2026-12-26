@@ -32,6 +32,19 @@ bun run preview  # 预览构建产物
 
 > 没跑第 1 步也能起，但中英文字体会回退到系统默认，看不到真实设计效果。
 
+## 计时回归测试
+
+运行中调整时长会在下一轮生效。切到后台再回来时，根据本轮的截止时间更新倒计时。暂停时保留不足一秒的余量，只有专注倒计时归零才计入轮数。
+
+构建后可用 Python Playwright 在 Chromium 中模拟时间。测试直接加载本地 `dist/`，无需启动开发服务器。
+
+```bash
+bun run build
+python -m pip install "playwright>=1.45"
+python -m playwright install chromium
+python tests/test_timer.py -v
+```
+
 ## 字体
 
 字体二进制**不进仓库**（体积大，且 Satoshi 等有再分发授权限制）。`scripts/setup-fonts.sh` 自动从官方源下载英文字体，并对中文字体按 `src/` 里实际用到的字做 subset（每个中文字体压到几十 KB）。
