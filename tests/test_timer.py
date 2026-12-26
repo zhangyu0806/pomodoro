@@ -163,6 +163,24 @@ class TimerTest(unittest.TestCase):
         expect(status).to_have_text("专注")
         expect(self.page).to_have_title("01:00 专注 · 番茄钟")
 
+    def test_progress_ring_and_controls_on_short_screens(self):
+        self.page.set_viewport_size({"width": 320, "height": 568})
+        self.page.evaluate("window.scrollTo(0, 0)")
+        expect(self.page.get_by_role("button", name="开始")).to_be_in_viewport(ratio=1)
+        self.click("开始")
+        self.clock.fast_forward(30_000)
+        self.check("00:30", 0)
+        timer = self.page.get_by_role("timer")
+        for theme in ("切到暗色", "切到亮色"):
+            ring = timer.evaluate("el => getComputedStyle(el.parentElement.parentElement).backgroundImage")
+            self.assertIn("conic-gradient", ring)
+            self.assertIn("180deg", ring)
+            self.click(theme)
+        self.clock.fast_forward(30_000)
+        self.check("00:00", 1)
+        expect(self.page.get_by_role("button", name="开始短休")).to_be_in_viewport(ratio=1)
+        self.assertEqual(self.page.evaluate("document.documentElement.scrollWidth"), 320)
+
     def test_delayed_tick_and_visibility_restore(self):
         self.click("开始")
         self.clock.fast_forward(45_000)  # Background throttling: just one timer callback.

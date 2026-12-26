@@ -41,7 +41,7 @@ export default function App() {
         </Button>
       </header>
 
-      <main className="max-w-[34rem] mx-auto px-6 py-section-md flex flex-col items-center">
+      <main className="max-w-[34rem] mx-auto px-6 py-section-md [@media(max-height:42rem)]:py-r3 flex flex-col items-center">
         <div className="flex border-[1.5px] border-[var(--color-border)] rounded-[var(--radius-button)] overflow-hidden mb-section-sm">
           {(Object.keys(MODES) as Mode[]).map((m) => (
             <button
@@ -61,12 +61,12 @@ export default function App() {
         </div>
 
         <div
-          className="relative grid place-items-center w-64 h-64 rounded-[var(--radius-full)] mb-section-sm"
+          className="relative grid place-items-center w-64 h-64 rounded-[var(--radius-full)] mb-section-sm [@media(max-height:42rem)]:mb-r3"
           style={{
-            background: `conic-gradient(var(--color-accent) ${progress * 360}deg, var(--color-surface-raised) 0deg)`,
+            background: `conic-gradient(var(--color-accent) ${progress * 360}deg, var(--color-surface-raised, var(--color-border)) 0deg)`,
           }}
         >
-          <div className="grid place-items-center w-56 h-56 rounded-[var(--radius-full)] bg-[var(--color-surface)]">
+          <div className="grid content-center place-items-center w-56 h-56 rounded-[var(--radius-full)] bg-[var(--color-surface)]">
             <span role="timer" aria-label={`${MODES[mode]}剩余时间`} aria-live="off" className="type-display tabular-nums">
               {time}
             </span>
