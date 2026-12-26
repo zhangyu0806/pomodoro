@@ -297,6 +297,28 @@ class TimerTest(unittest.TestCase):
         self.click("重置")
         self.check("05:00", 1)
 
+    def test_keyboard_focus_stays_on_the_action_without_stealing_slider_focus(self):
+        def button(name):
+            return self.page.get_by_role("button", name=name, exact=True)
+
+        button("开始").press("Enter")
+        self.clock.fast_forward(60_000)
+        expect(button("开始短休")).to_be_focused()
+        self.page.keyboard.press("Space")
+        expect(button("暂停")).to_be_focused()
+        self.page.keyboard.press("Space")
+        expect(button("继续")).to_be_focused()
+        self.page.keyboard.press("Enter")
+        slider = self.page.get_by_role("slider", name="专注时长")
+        slider.focus()
+        self.clock.fast_forward(300_000)
+        self.check("00:00", 1)
+        expect(slider).to_be_focused()
+        button("重来").press("Enter")
+        expect(button("暂停")).to_be_focused()
+        button("恢复默认时长").press("Enter")
+        expect(slider).to_be_focused()
+
     def test_pause_keeps_subsecond_remainder(self):
         self.click("开始")
         self.clock.run_for(1_750)

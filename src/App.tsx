@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { Button } from "./components/Button";
 import { usePreset } from "./hooks/usePreset";
 import { useTimer, type Mode } from "./hooks/useTimer";
@@ -17,6 +17,8 @@ function format(total: number): string {
 
 export default function App() {
   const { toggleTheme, theme } = usePreset();
+  const primaryAction = useRef<HTMLButtonElement>(null);
+  const focusDuration = useRef<HTMLInputElement>(null);
   const {
     mode, rounds, running, paused, durations, switchMode, toggleTimer, setDuration, remaining, progress,
     nextMode, startNext, resetDurations, durationChanged, hasCustomDurations, today, storageError,
@@ -25,7 +27,7 @@ export default function App() {
   const finished = remaining === 0;
   const status = finished ? (mode === "focus" ? "专注已完成" : `${MODES[mode]}已结束`)
     : running ? `${MODES[mode]}中` : paused ? `${MODES[mode]}已暂停` : MODES[mode];
-  const action = running ? "暂停" : paused ? "继续" : finished ? "重来" : "开始";
+  const action = running ? "暂停" : paused ? "继续" : finished ? `开始${MODES[nextMode]}` : "开始";
   const title = finished ? status : `${time} ${status}`;
 
   useEffect(() => {
@@ -78,14 +80,17 @@ export default function App() {
         </div>
 
         <div className="flex flex-wrap justify-center gap-3 mb-4">
-          {finished && (
-            <Button variant="cta" onClick={startNext}>
-              开始{MODES[nextMode]}
-            </Button>
-          )}
-          <Button variant={finished ? "ghost" : "cta"} onClick={toggleTimer}>
+          <Button ref={primaryAction} variant="cta" onClick={finished ? startNext : toggleTimer}>
             {action}
           </Button>
+          {finished && (
+            <Button variant="ghost" onClick={() => {
+              toggleTimer();
+              primaryAction.current?.focus();
+            }}>
+              重来
+            </Button>
+          )}
           <Button variant="ghost" onClick={() => switchMode(mode)}>
             重置
           </Button>
@@ -113,6 +118,7 @@ export default function App() {
             <label key={m} className="flex items-center gap-4">
               <span className="type-body-sm w-12">{MODES[m]}</span>
               <input
+                ref={m === "focus" ? focusDuration : undefined}
                 type="range"
                 min={1}
                 max={60}
@@ -130,7 +136,10 @@ export default function App() {
           ))}
         </div>
         {hasCustomDurations && (
-          <Button variant="ghost" onClick={resetDurations} className="mt-4 ml-auto">
+          <Button variant="ghost" className="mt-4 ml-auto" onClick={() => {
+            resetDurations();
+            focusDuration.current?.focus();
+          }}>
             恢复默认时长
           </Button>
         )}
