@@ -28,11 +28,15 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if hasattr(self.server, "requests"):
             self.server.requests.append(path)
-        if path == "/pomodoro/index.html" and hasattr(self.server, "index_gate"):
-            self.server.index_gate.wait(timeout=15)
+        if path == getattr(self.server, "blocked_path", None):
+            self.server.gate.wait(timeout=20)
+            self.close_connection = True
+            return
         if path == "/pomodoro/" and getattr(self.server, "home_failure", None):
             self.send_response(self.server.home_failure)
-            self.send_header("Content-Length", "0")
+            self.send_header("Content-Type", TYPES[".html"])
+            if self.server.home_failure != 200:
+                self.send_header("Content-Length", "0")
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             return
@@ -327,6 +331,11 @@ class OfflineTest(unittest.TestCase):
         self.page.get_by_role("button", name="重来").click()
         expect(self.page.get_by_text("今日专注 1 轮 · 25 分钟", exact=True)).to_be_visible()
 
+    def block_request(self, path):
+        self.site.gate = Event()
+        self.addCleanup(self.site.gate.set)
+        self.site.blocked_path = path
+
     def test_evicted_entry_never_waits_for_a_second_index_request(self):
         self.start_second_round()
         self.page.clock.fast_forward(1000)
@@ -334,8 +343,7 @@ class OfflineTest(unittest.TestCase):
         saved = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
         cache = self.evict_entry()
         self.site.requests.clear()
-        self.site.index_gate = Event()
-        self.addCleanup(self.site.index_gate.set)
+        self.block_request("/pomodoro/index.html")
         other = self.context.new_page()
         other.goto(self.base, timeout=5000)
         expect(other.get_by_role("status")).to_have_text("专注已暂停")
@@ -349,11 +357,30 @@ class OfflineTest(unittest.TestCase):
         expect(other.get_by_role("status")).to_have_text("专注已暂停")
         self.assertEqual(other.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
 
+    def test_stalled_home_after_entry_loss_can_retry(self):
+        self.load()
+        self.page.get_by_role("button", name="开始", exact=True).click()
+        saved = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
+        self.evict_entry()
+        self.block_request("/pomodoro/")
+        other = self.context.new_page()
+        other.goto(self.base, timeout=12_000)
+        expect(other.get_by_role("link", name="重新加载")).to_be_visible()
+        self.site.blocked_path = None
+        self.site.gate.set()
+        other.get_by_role("link", name="重新加载").click()
+        expect(other.get_by_role("status")).to_have_text("专注中")
+        other.wait_for_function("caches.match('index.html').then(r => !!r && r.ok)")
+        self.stop_site()
+        other.reload()
+        expect(other.get_by_role("status")).to_have_text("专注中")
+        self.assertEqual(other.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+
     def test_empty_home_failure_after_script_loss_offers_retry_and_keeps_progress(self):
         self.start_second_round()
         saved = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
         self.remove_cached_script()
-        for status in (503, 502):
+        for status in (503, 502, 200):
             self.site.home_failure = status
             self.page.reload()
             expect(self.page.get_by_role("heading", name="服务暂时不可用")).to_be_visible()
@@ -364,13 +391,13 @@ class OfflineTest(unittest.TestCase):
         self.site.home_failure = None
         self.page.get_by_role("link", name="重新加载").click()
         expect(self.page.get_by_role("status")).to_have_text("专注中")
-        expect(self.page.get_by_role("timer")).to_have_text("24:50")
+        expect(self.page.get_by_role("timer")).to_have_text("24:45")
         self.check_offline_status(True)
         self.stop_site()
         self.page.reload()
         expect(self.page.get_by_role("status")).to_have_text("专注中")
         self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
-        self.page.clock.fast_forward(25 * 60_000 - 10_000)
+        self.page.clock.fast_forward(25 * 60_000 - 15_000)
         expect(self.page.get_by_role("status")).to_have_text("专注已完成")
         self.page.reload()
         expect(self.page.get_by_text("今日专注 2 轮 · 50 分钟", exact=True)).to_be_visible()

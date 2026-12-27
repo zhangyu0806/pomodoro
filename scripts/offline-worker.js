@@ -70,6 +70,29 @@ function recoveryPage(serverError = false) {
   });
 }
 
+async function loadEntry(request) {
+  // The page's loading hint cannot run before the server sends a document.
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+  try {
+    const response = await fetch(request, { signal: controller.signal });
+    if (response.status >= 500) return recoveryPage(true);
+    if (response.status === 200) {
+      // An empty 200 need not have Content-Length. Check only the first chunk
+      // so the browser can start parsing while the rest is still arriving.
+      const reader = response.clone().body?.getReader();
+      const first = await reader?.read();
+      reader?.cancel().catch(() => {});
+      if (!first || first.done) return recoveryPage(true);
+    }
+    return response;
+  } catch {
+    return recoveryPage(controller.signal.aborted);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 async function navigate(request, key) {
   const missing = await missingShell().catch(() => null);
   // A missing stylesheet still allows access to the timer and local backups.
@@ -78,9 +101,7 @@ async function navigate(request, key) {
     if (cached) return { response: cached };
   }
   // The network may already serve a newer release than this worker.
-  const response = await fetch(request).catch(() => null);
-  if (!response) return { response: recoveryPage() };
-  if (response.status >= 500) return { response: recoveryPage(true) };
+  const response = await loadEntry(request);
   if (response.status === 200 && !response.redirected && missing?.includes("index.html")) {
     // After idle eviction WebKit can retain a cache that accepts writes but stays empty.
     if (missing.length === build.shell.length) await caches.delete(cacheName).catch(() => {});
