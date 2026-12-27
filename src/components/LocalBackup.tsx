@@ -1,0 +1,93 @@
+import { useRef, useState } from "react";
+import { createBackup, readBackup, type Backup } from "../backup";
+import { formatTime, MODE_NAMES, type Session } from "../session";
+import { Button } from "./Button";
+
+interface Props {
+  session: Session;
+  snapshot: string;
+  applyBackup: (next: Session, expected: string) => boolean;
+}
+
+function download(session: Session) {
+  const backup = createBackup(session);
+  const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = `pomodoro-${backup.createdAt}.json`;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+export function LocalBackup({ session, snapshot, applyBackup }: Props) {
+  const picker = useRef<HTMLInputElement>(null);
+  const selection = useRef(0);
+  const [preview, setPreview] = useState<{ backup: Backup; before: string } | null>(null);
+  const [message, setMessage] = useState("");
+
+  async function choose(file: File) {
+    const request = ++selection.current;
+    setPreview(null);
+    setMessage("");
+    const backup = await readBackup(file);
+    if (request !== selection.current) return;
+    setMessage(backup ? "" : "无法读取这份备份，请选择完整的番茄钟 JSON 文件。");
+    if (backup) setPreview({ backup, before: snapshot });
+  }
+
+  function confirm() {
+    if (!preview) return;
+    const restored = applyBackup(preview.backup.session, preview.before);
+    setPreview(null);
+    setMessage(restored ? "已恢复时长、进度和专注统计。" : "本机进度已变更或存储不可用，未恢复备份。");
+  }
+
+  const incoming = preview?.backup.session;
+  return (
+    <details
+      className="w-full compact:col-span-2 mt-r3 pt-r2 border-t border-[var(--color-border)] type-body-sm"
+      onToggle={(event) => {
+        if (!event.currentTarget.open) {
+          selection.current++;
+          setPreview(null);
+          setMessage("");
+        }
+      }}
+    >
+      <summary className="cursor-pointer py-1">本地备份与恢复</summary>
+      <p className="mt-2 text-[var(--color-text-muted)]">
+        文件保存在本机。导出时会保存剩余时间，原计时继续，恢复后保持暂停。
+      </p>
+      <div className="flex flex-wrap gap-2 mt-3">
+        <Button variant="ghost" onClick={() => download(session)}>导出备份</Button>
+        <Button variant="ghost" onClick={() => picker.current?.click()}>选择备份</Button>
+        <input
+          hidden ref={picker} type="file" accept=".json,application/json" aria-label="备份文件"
+          onChange={(event) => {
+            const file = event.currentTarget.files?.[0];
+            event.currentTarget.value = "";
+            if (file) void choose(file);
+          }}
+        />
+      </div>
+      <div aria-live="polite">
+        {message && <p className="mt-3">{message}</p>}
+        {preview && incoming && (
+          <div className="mt-3 grid gap-2">
+            <p>{new Date(preview.backup.createdAt).toLocaleString("zh-CN")} · 累计 {incoming.timer.rounds} 轮</p>
+            <p>专注 {incoming.durations.focus} 分钟 · 短休 {incoming.durations.short} 分钟 · 长休 {incoming.durations.long} 分钟</p>
+            <p>
+              {MODE_NAMES[incoming.timer.mode]}{incoming.timer.paused ? "已暂停" : incoming.timer.remainingMs ? "待开始" : "已结束"}
+              {" · "}{formatTime(Math.ceil(incoming.timer.remainingMs / 1000))}
+            </p>
+            <p>恢复将替换本机的计时、时长和统计（当前累计 {session.timer.rounds} 轮）。需要保留原记录时，请先导出备份。</p>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="ghost" onClick={() => setPreview(null)}>取消</Button>
+              <Button variant="cta" onClick={confirm}>确认恢复</Button>
+            </div>
+          </div>
+        )}
+      </div>
+    </details>
+  );
+}

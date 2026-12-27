@@ -1,0 +1,133 @@
+"""Only synthetic browser data is used for file import/export tests."""
+
+import json
+import unittest
+
+from playwright.sync_api import expect
+
+from test_timer import BASE, BrowserTest
+
+
+class BackupTest(BrowserTest):
+    def open_backup(self):
+        self.page.get_by_text("本地备份与恢复", exact=True).click()
+
+    def download(self):
+        with self.page.expect_download() as info:
+            self.click("导出备份")
+        self.assertTrue(info.value.suggested_filename.endswith(".json"))
+        return info.value.path().read_bytes()
+
+    def select(self, raw):
+        self.page.locator('input[type="file"]').set_input_files({
+            "name": "timer.json", "mimeType": "application/json", "buffer": raw,
+        })
+
+    def test_portable_pause_and_history_without_unrelated_data(self):
+        self.page.evaluate("localStorage.setItem('unrelated', 'exclude-this-field')")
+        self.click("开始")
+        self.clock.fast_forward(60_000)
+        self.check("00:00", 1)
+        self.clock.fast_forward(86_400_000)
+        self.click("重来")
+        self.clock.fast_forward(12_750)
+        self.page.get_by_role("slider", name="短休时长").press("ArrowRight")
+        self.open_backup()
+        raw = self.download()
+        self.assertNotIn(b"exclude-this-field", raw)
+        self.assertEqual(json.loads(raw)["session"]["timer"]["remainingMs"], 47250)
+        expect(self.page.get_by_role("status")).to_have_text("专注中")
+        self.clock.fast_forward(47_250)
+        self.check("00:00", 2)
+        self.click("恢复默认时长")
+        self.click("切到暗色")
+        self.select(raw)
+        expect(self.page.get_by_text("专注已暂停 · 00:48", exact=True)).to_be_visible()
+        self.click("取消")
+        self.check("00:00", 2)
+        self.select(raw)
+        self.click("确认恢复")
+        self.check("00:48", 1)
+        self.page.reload()
+        self.check("00:48", 1)
+        self.check_today(0, 0)
+        expect(self.page.locator("html")).to_have_attribute("data-theme", "dark")
+        expect(self.page.get_by_role("slider", name="短休时长")).to_have_value("6")
+        self.click("近 7 天")
+        expect(self.page.get_by_role("table")).to_have_accessible_name("近 7 天共 1 轮 · 1 分钟")
+        self.click("继续")
+        self.clock.run_for(250)
+        self.check("00:47", 1)
+        self.clock.fast_forward(47_000)
+        self.check_today(1, 1)
+        self.check("00:00", 2)
+
+    def test_damaged_or_oversized_backup_never_replaces_settings(self):
+        self.open_backup()
+        raw = self.download()
+        before = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
+        for invalid in (b"{", b" " * 20000 + raw, b"{}", raw.replace(b'backup-v1', b'backup-v2')):
+            self.select(invalid)
+            expect(self.page.get_by_text("无法读取这份备份", exact=False)).to_be_visible()
+            expect(self.page.get_by_role("button", name="确认恢复")).to_have_count(0)
+        for changes in ({"remainingMs": -1}, {"deadline": 42}, {"rounds": -1},
+                        {"daily": {"day": "2026-2-30", "rounds": 1, "minutes": 10}, "rounds": 1}):
+            bad = json.loads(raw)
+            bad["session"]["timer"].update(changes)
+            self.select(raw)
+            expect(self.page.get_by_role("button", name="确认恢复")).to_be_visible()
+            self.select(json.dumps(bad).encode())
+            expect(self.page.get_by_text("无法读取这份备份", exact=False)).to_be_visible()
+            expect(self.page.get_by_role("button", name="确认恢复")).to_have_count(0)
+        self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), before)
+
+    def test_stale_preview_or_failed_write_cannot_override_newer_progress(self):
+        self.open_backup()
+        raw = self.download()
+        self.select(raw)
+        expect(self.page.get_by_role("button", name="确认恢复")).to_be_visible()
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        other.get_by_role("slider", name="专注时长").press("ArrowRight")
+        self.check("02:00", 0)
+        self.click("确认恢复")
+        expect(self.page.get_by_text("未恢复备份", exact=False)).to_be_visible()
+        self.check("02:00", 0)
+        self.select(raw)
+        self.page.evaluate("""() => {
+            Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError'); };
+        }""")
+        self.click("确认恢复")
+        expect(self.page.get_by_text("未恢复备份", exact=False)).to_be_visible()
+        self.page.reload()
+        self.check("02:00", 0)
+
+    def test_slow_file_cannot_replace_a_newer_selection_or_reopen_a_preview(self):
+        self.open_backup()
+        raw = self.download()
+        for close in (False, True):
+            self.page.evaluate("""() => {
+                const read = File.prototype.text;
+                File.prototype.text = function() {
+                    File.prototype.text = read;
+                    return new Promise(resolve => {
+                        window.finishRead = () => read.call(this).then(resolve);
+                    });
+                };
+            }""")
+            self.select(raw)
+            if close:
+                self.open_backup()
+                expect(self.page.locator("details")).not_to_have_attribute("open", "")
+            else:
+                self.select(b"{}")
+                expect(self.page.get_by_text("无法读取这份备份", exact=False)).to_be_visible()
+            self.page.evaluate("window.finishRead()")
+            self.clock.run_for(100)
+            if close:
+                self.open_backup()
+            expect(self.page.get_by_role("button", name="确认恢复")).to_have_count(0)
+
+
+if __name__ == "__main__":
+    unittest.main()

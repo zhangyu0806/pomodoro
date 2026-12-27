@@ -1,21 +1,11 @@
 import { useEffect, useRef } from "react";
 import { Button } from "./components/Button";
 import { FocusHistory } from "./components/FocusHistory";
+import { LocalBackup } from "./components/LocalBackup";
 import { MinuteInput } from "./components/MinuteInput";
 import { usePreset } from "./hooks/usePreset";
-import { useTimer, type Mode } from "./hooks/useTimer";
-
-const MODES: Record<Mode, string> = {
-  focus: "专注",
-  short: "短休",
-  long: "长休",
-};
-
-function format(total: number): string {
-  const m = Math.floor(total / 60);
-  const s = total % 60;
-  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-}
+import { useTimer } from "./hooks/useTimer";
+import { formatTime, MODES, MODE_NAMES } from "./session";
 
 export default function App() {
   const { toggleTheme, theme } = usePreset();
@@ -24,12 +14,14 @@ export default function App() {
   const {
     mode, rounds, running, paused, durations, switchMode, toggleTimer, setDuration, remaining, progress,
     nextMode, startNext, resetDurations, durationChanged, hasCustomDurations, week, storageError,
+    session, snapshot, applyBackup,
   } = useTimer();
-  const time = format(remaining);
+  const time = formatTime(remaining);
   const finished = remaining === 0;
-  const status = finished ? (mode === "focus" ? "专注已完成" : `${MODES[mode]}已结束`)
-    : running ? `${MODES[mode]}中` : paused ? `${MODES[mode]}已暂停` : MODES[mode];
-  const action = running ? "暂停" : paused ? "继续" : finished ? `开始${MODES[nextMode]}` : "开始";
+  const name = MODE_NAMES[mode];
+  const status = finished ? (mode === "focus" ? "专注已完成" : `${name}已结束`)
+    : running ? `${name}中` : paused ? `${name}已暂停` : name;
+  const action = running ? "暂停" : paused ? "继续" : finished ? `开始${MODE_NAMES[nextMode]}` : "开始";
   const title = finished ? status : `${time} ${status}`;
 
   useEffect(() => {
@@ -48,7 +40,7 @@ export default function App() {
 
       <main className="max-w-[34rem] mx-auto px-6 py-section-md [@media(max-height:42rem)]:py-r3 flex flex-col items-center compact:grid compact:grid-cols-[12rem_1fr] compact:gap-x-r3 compact:justify-items-center">
         <div className="flex border-[1.5px] border-[var(--color-border)] rounded-[var(--radius-button)] overflow-hidden mb-8 [@media(min-height:36rem)]:mb-section-sm compact:mb-0">
-          {(Object.keys(MODES) as Mode[]).map((m) => (
+          {MODES.map((m) => (
             <button
               key={m}
               onClick={() => { if (mode !== m) switchMode(m); }}
@@ -60,7 +52,7 @@ export default function App() {
                   : "bg-transparent text-[var(--color-text-muted)] hover:text-[var(--color-text)]")
               }
             >
-              {MODES[m]}
+              {MODE_NAMES[m]}
             </button>
           ))}
         </div>
@@ -72,7 +64,7 @@ export default function App() {
           }}
         >
           <div className="grid content-center place-items-center size-56 compact:size-42 rounded-[var(--radius-full)] bg-[var(--color-surface)]">
-            <span role="timer" aria-label={`${MODES[mode]}剩余时间`} aria-live="off" className="type-display tabular-nums">
+            <span role="timer" aria-label={`${name}剩余时间`} aria-live="off" className="type-display tabular-nums">
               {time}
             </span>
             <span role="status" aria-live="polite" aria-atomic="true" className="type-label text-[var(--color-text-muted)] mt-1">
@@ -104,15 +96,15 @@ export default function App() {
           <h2 className="type-h3">时长设置</h2>
           {durationChanged && (
             <span id="next-duration" className="type-body-sm text-[var(--color-text-muted)]">
-              下轮{MODES[mode]} {durations[mode]} 分钟
+              下轮{name} {durations[mode]} 分钟
             </span>
           )}
         </div>
 
         <div className="w-full compact:col-span-2 grid grid-cols-1 gap-4">
-          {(Object.keys(MODES) as Mode[]).map((m) => (
+          {MODES.map((m) => (
             <div key={m} className="flex items-center gap-3">
-              <label htmlFor={`duration-${m}`} className="type-body-sm w-10">{MODES[m]}</label>
+              <label htmlFor={`duration-${m}`} className="type-body-sm w-10">{MODE_NAMES[m]}</label>
               <input
                 id={`duration-${m}`}
                 ref={m === "focus" ? focusDuration : undefined}
@@ -120,13 +112,13 @@ export default function App() {
                 min={1}
                 max={60}
                 value={durations[m]}
-                aria-label={`${MODES[m]}时长`}
+                aria-label={`${MODE_NAMES[m]}时长`}
                 aria-valuetext={`${durations[m]} 分钟`}
                 aria-describedby={mode === m && durationChanged ? "next-duration" : undefined}
                 onChange={(e) => setDuration(m, Number(e.target.value))}
                 className="min-w-0 flex-1 accent-[var(--color-accent)]"
               />
-              <MinuteInput label={MODES[m]} minutes={durations[m]} onCommit={(minutes) => setDuration(m, minutes)} />
+              <MinuteInput label={MODE_NAMES[m]} minutes={durations[m]} onCommit={(minutes) => setDuration(m, minutes)} />
             </div>
           ))}
         </div>
@@ -138,6 +130,7 @@ export default function App() {
             恢复默认时长
           </Button>
         )}
+        <LocalBackup session={session} snapshot={snapshot} applyBackup={applyBackup} />
       </main>
     </div>
   );

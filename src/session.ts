@@ -1,0 +1,81 @@
+import { creditFocus, restoreTotals, type Totals } from "./history";
+
+export const DEFAULTS = { focus: 25, short: 5, long: 15 };
+export type Mode = keyof typeof DEFAULTS;
+export const MODES = Object.keys(DEFAULTS) as Mode[];
+export const MODE_NAMES: Record<Mode, string> = { focus: "专注", short: "短休", long: "长休" };
+export type Session = { durations: typeof DEFAULTS; timer: Timer };
+
+export function formatTime(seconds: number): string {
+  const minutes = Math.floor(seconds / 60);
+  return `${String(minutes).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+export type Timer = Totals & {
+  mode: Mode;
+  durationMs: number;
+  remainingMs: number;
+  deadline: number | null;
+  paused?: boolean;
+};
+
+export function freshTimer(mode: Mode, minutes: number, { rounds, daily, history }: Totals = { rounds: 0 }): Timer {
+  const durationMs = minutes * 60_000;
+  return { mode, durationMs, remainingMs: durationMs, deadline: null, rounds, daily, history };
+}
+
+export function start(timer: Timer, now: number): Timer {
+  return { ...timer, deadline: now + timer.remainingMs, paused: false };
+}
+
+export function configure(timer: Timer, durations: Session["durations"]): Session {
+  const idle = timer.deadline === null && !timer.paused && timer.remainingMs === timer.durationMs;
+  return {
+    durations,
+    timer: idle ? freshTimer(timer.mode, durations[timer.mode], timer) : timer,
+  };
+}
+
+export function advance(timer: Timer, now: number): Timer {
+  if (timer.deadline === null) return timer;
+  const remainingMs = Math.max(0, Math.min(timer.remainingMs, timer.deadline - now));
+  if (remainingMs > 0) return { ...timer, remainingMs };
+  const finished = { ...timer, remainingMs: 0, deadline: null };
+  if (timer.mode !== "focus") return finished;
+
+  // A tab can reopen days later. Credit the actual deadline and original duration.
+  return { ...finished, ...creditFocus(timer, timer.deadline, timer.durationMs / 60_000) };
+}
+
+export function validMinutes(value: number) {
+  return Number.isInteger(value) && value >= 1 && value <= 60;
+}
+
+export function validTimer(timer: Timer, now: number) {
+  return timer && MODES.includes(timer.mode) &&
+    Number.isInteger(timer.durationMs) && validMinutes(timer.durationMs / 60_000) &&
+    Number.isInteger(timer.remainingMs) && timer.remainingMs >= 0 && timer.remainingMs <= timer.durationMs &&
+    (timer.deadline === null || (timer.remainingMs > 0 && Number.isSafeInteger(timer.deadline) &&
+      timer.deadline > 0 && timer.deadline <= now + timer.durationMs));
+}
+
+export function restore(raw: string | null): Session {
+  const initial = { durations: DEFAULTS, timer: freshTimer("focus", DEFAULTS.focus) };
+  if (!raw) return initial;
+  try {
+    const { durations: saved, timer }: Session = JSON.parse(raw);
+    // Recover independent settings and counts even if the active timer is damaged.
+    const durations = { ...DEFAULTS };
+    for (const mode of MODES) {
+      if (validMinutes(saved?.[mode])) durations[mode] = saved[mode];
+    }
+    const totals = restoreTotals(timer);
+    const now = Date.now();
+    if (!validTimer(timer, now)) {
+      return { durations, timer: freshTimer("focus", durations.focus, totals) };
+    }
+    return configure(advance({ ...timer, ...totals }, now), durations);
+  } catch {
+    return initial;
+  }
+}

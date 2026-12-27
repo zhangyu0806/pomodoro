@@ -13,7 +13,7 @@ DIST = Path(__file__).resolve().parents[1] / "dist"
 BASE = "http://pomodoro.test/"
 
 
-class TimerTest(unittest.TestCase):
+class BrowserTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.playwright = sync_playwright().start()
@@ -60,6 +60,8 @@ class TimerTest(unittest.TestCase):
         text = f"今日专注 {rounds} 轮 · {minutes} 分钟"
         expect(self.page.get_by_text(text, exact=True)).to_be_visible(timeout=1000)
 
+
+class TimerTest(BrowserTest):
     def test_subdirectory_loads_only_available_local_assets(self):
         base = BASE + "pomodoro/"
         requests, errors = [], []
