@@ -1,0 +1,65 @@
+export type FocusDay = { day: string; rounds: number; minutes: number };
+export type Totals = {
+  rounds: number;
+  daily?: FocusDay; // Keep the v1 field for the most recent completion date.
+  history?: FocusDay[];
+};
+
+const DAYS = 7;
+
+function dayKey(date: Date) {
+  return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
+}
+
+function validDay(entry: FocusDay | undefined, available: number): entry is FocusDay {
+  if (!entry || typeof entry.day !== "string" ||
+      !Number.isSafeInteger(entry.rounds) || entry.rounds < 1 || entry.rounds > available ||
+      !Number.isSafeInteger(entry.minutes) || entry.minutes < entry.rounds ||
+      entry.minutes > entry.rounds * 60) return false;
+  const [year, month, day] = entry.day.split("-").map(Number);
+  return year >= 1000 && dayKey(new Date(year, month - 1, day)) === entry.day;
+}
+
+function pack(rounds: number, [daily, ...history]: FocusDay[]): Totals {
+  return { rounds, daily, history: history.length ? history : undefined };
+}
+
+export function restoreTotals(saved?: Totals): Totals {
+  const rounds = saved && Number.isSafeInteger(saved.rounds) && saved.rounds >= 0 ? saved.rounds : 0;
+  const history = Array.isArray(saved?.history) ? saved.history : [];
+  const days: FocusDay[] = [];
+  let available = rounds;
+  for (const entry of [saved?.daily, ...history]) {
+    if (!validDay(entry, available) || days.some((other) => other.day === entry.day)) continue;
+    days.push({ day: entry.day, rounds: entry.rounds, minutes: entry.minutes });
+    available -= entry.rounds;
+    if (days.length === DAYS) break;
+  }
+  return pack(rounds, days);
+}
+
+function recorded({ daily, history }: Totals): FocusDay[] {
+  return daily ? [daily, ...(history ?? [])] : [];
+}
+
+export function creditFocus(totals: Totals, deadline: number, minutes: number): Totals {
+  const day = dayKey(new Date(deadline));
+  const records = recorded(totals);
+  const previous = records.find((d) => d.day === day);
+  const completed = {
+    day, rounds: (previous?.rounds ?? 0) + 1, minutes: (previous?.minutes ?? 0) + minutes,
+  };
+  const older = records.filter((d) => d.day !== day).slice(0, DAYS - 1);
+  return pack(totals.rounds + 1, [completed, ...older]);
+}
+
+export function recentDays(today: number, totals: Totals): FocusDay[] {
+  const date = new Date(today);
+  const records = recorded(totals);
+  return Array.from({ length: DAYS }, () => {
+    const day = dayKey(date);
+    // Calendar days can span 23 or 25 hours when local daylight saving changes.
+    date.setDate(date.getDate() - 1);
+    return records.find((entry) => entry.day === day) ?? { day, rounds: 0, minutes: 0 };
+  });
+}

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { creditFocus, recentDays, restoreTotals, type Totals } from "../history";
 import { readStorage, writeStorage } from "../storage";
 
 const KEY = "pomodoro:v1";
@@ -8,11 +9,6 @@ export type Mode = keyof typeof DEFAULTS;
 const MODES = Object.keys(DEFAULTS) as Mode[];
 type Session = { durations: typeof DEFAULTS; timer: Timer };
 
-type Totals = {
-  rounds: number;
-  daily?: { day: string; rounds: number; minutes: number };
-};
-
 type Timer = Totals & {
   mode: Mode;
   durationMs: number;
@@ -21,14 +17,9 @@ type Timer = Totals & {
   paused?: boolean;
 };
 
-function localDay(time: number): string {
-  const date = new Date(time);
-  return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
-}
-
-function freshTimer(mode: Mode, minutes: number, { rounds, daily }: Totals = { rounds: 0 }): Timer {
+function freshTimer(mode: Mode, minutes: number, { rounds, daily, history }: Totals = { rounds: 0 }): Timer {
   const durationMs = minutes * 60_000;
-  return { mode, durationMs, remainingMs: durationMs, deadline: null, rounds, daily };
+  return { mode, durationMs, remainingMs: durationMs, deadline: null, rounds, daily, history };
 }
 
 function start(timer: Timer, now: number): Timer {
@@ -51,32 +42,11 @@ function advance(timer: Timer, now: number): Timer {
   if (timer.mode !== "focus") return finished;
 
   // A tab can reopen days later. Credit the actual deadline and original duration.
-  const day = localDay(timer.deadline);
-  const previous = timer.daily?.day === day ? timer.daily : undefined;
-  return {
-    ...finished,
-    rounds: timer.rounds + 1,
-    daily: {
-      day,
-      rounds: (previous?.rounds ?? 0) + 1,
-      minutes: (previous?.minutes ?? 0) + timer.durationMs / 60_000,
-    },
-  };
+  return { ...finished, ...creditFocus(timer, timer.deadline, timer.durationMs / 60_000) };
 }
 
 function validMinutes(value: number) {
   return Number.isInteger(value) && value >= 1 && value <= 60;
-}
-
-function restoreTotals(timer?: Timer): Totals {
-  const rounds = timer && Number.isSafeInteger(timer.rounds) && timer.rounds >= 0 ? timer.rounds : 0;
-  // Older saves only have a lifetime count. Never infer a date for those rounds.
-  const daily = timer?.daily;
-  if (!daily || typeof daily.day !== "string" ||
-      !Number.isSafeInteger(daily.rounds) || daily.rounds < 1 || daily.rounds > rounds ||
-      !Number.isSafeInteger(daily.minutes) || daily.minutes < daily.rounds ||
-      daily.minutes > daily.rounds * 60) return { rounds, daily: undefined };
-  return { rounds, daily };
 }
 
 function restore(raw: string | null): Session {
@@ -110,8 +80,9 @@ export function useTimer() {
   const pending = useRef<string | null>(null);
   const [storageError, setStorageError] = useState(false);
   const [{ durations, timer }, setSession] = useState(() => restore(initial));
-  const [today, setToday] = useState(() => localDay(Date.now()));
-  const { mode, deadline, remainingMs, durationMs, rounds } = timer;
+  const [today, setToday] = useState(() => new Date().setHours(0, 0, 0, 0));
+  const { mode, deadline, remainingMs, durationMs, rounds, daily, history } = timer;
+  const week = useMemo(() => recentDays(today, { rounds, daily, history }), [today, rounds, daily, history]);
   const running = deadline !== null;
   const paused = !running && remainingMs > 0 && (timer.paused === true || remainingMs < durationMs);
   const nextMode: Mode = mode !== "focus" ? "focus"
@@ -197,7 +168,7 @@ export function useTimer() {
     const refresh = (event?: Event) => {
       window.clearTimeout(timeout);
       const now = Date.now();
-      setToday(localDay(now));
+      setToday(new Date(now).setHours(0, 0, 0, 0));
       const left = deadline === null ? 0 : deadline - now;
       if (left > 0) {
         timeout = window.setTimeout(refresh, left % 1000 || 1000);
@@ -229,7 +200,7 @@ export function useTimer() {
 
   return {
     mode, rounds, running, paused, durations, switchMode, toggleTimer, setDuration, resetDurations, storageError,
-    today: timer.daily?.day === today ? timer.daily : { rounds: 0, minutes: 0 },
+    week,
     nextMode, startNext, durationChanged: durations[mode] * 60_000 !== durationMs,
     hasCustomDurations: MODES.some((m) => durations[m] !== DEFAULTS[m]),
     remaining: Math.ceil(remainingMs / 1000),

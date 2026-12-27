@@ -150,6 +150,114 @@ class TimerTest(unittest.TestCase):
         self.check("00:00", 8)
         self.check_today(1, 1)
 
+    def week_rows(self):
+        return self.page.get_by_role("table").locator("tbody tr").evaluate_all("""rows => rows.map(row => [
+            row.querySelector("time").dateTime, Number(row.cells[1].textContent),
+            parseInt(row.cells[2].textContent, 10)
+        ])""")
+
+    def test_history_preserves_legacy_day_and_ignores_unknown_lifetime_dates(self):
+        self.page.evaluate("""() => {
+            const save = JSON.parse(localStorage.getItem("pomodoro:v1"));
+            save.timer.rounds = 30;
+            save.timer.daily = {day: "2025-12-31", rounds: 2, minutes: 35};
+            save.timer.remainingMs = 45000;
+            save.timer.paused = true;
+            save.durations.short = 9;
+            localStorage.setItem("pomodoro:v1", JSON.stringify(save));
+        }""")
+        self.page.reload()
+        self.check("00:45", 30)
+        expect(self.page.get_by_role("table")).to_be_hidden()
+        self.click("近 7 天")
+        expect(self.page.get_by_role("table")).to_have_accessible_name("近 7 天共 2 轮 · 35 分钟")
+        self.assertEqual(self.week_rows()[1], ["2025-12-31", 2, 35])
+        self.click("继续")
+        self.clock.fast_forward(45_000)
+        self.check("00:00", 31)
+        self.click("开始短休")
+        self.check("09:00", 31)
+        self.page.reload()
+        self.click("近 7 天")
+        self.assertEqual(self.week_rows()[:2], [["2026-01-01", 1, 1], ["2025-12-31", 2, 35]])
+        expect(self.page.get_by_role("table")).to_have_accessible_name("近 7 天共 3 轮 · 36 分钟")
+        self.click("近 7 天")
+        expect(self.page.get_by_role("table")).to_be_hidden()
+
+    def test_history_groups_by_deadline_across_midnight_and_days_away(self):
+        self.clock.set_system_time(datetime(2026, 1, 9, 15, 58, tzinfo=timezone.utc))
+        self.click("开始")
+        self.clock.fast_forward(60_000)
+        self.check("00:00", 1)
+        self.click("重来")  # This round ends exactly at midnight on January 10.
+        self.page.goto("about:blank")
+        self.clock.fast_forward(2 * 86_400_000 + 60_000)
+        self.page.goto(BASE)
+        self.check("00:00", 2)
+        self.check_today(0, 0)
+        self.click("近 7 天")
+        self.assertEqual(self.week_rows()[:4], [
+            ["2026-01-12", 0, 0], ["2026-01-11", 0, 0],
+            ["2026-01-10", 1, 1], ["2026-01-09", 1, 1],
+        ])
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        other.get_by_role("button", name="重来").click()
+        expect(self.page.get_by_role("button", name="暂停")).to_be_visible()
+        self.clock.fast_forward(60_000)
+        self.check("00:00", 3)
+        self.assertEqual(self.week_rows()[0], ["2026-01-12", 1, 1])
+        expect(self.page.get_by_role("table")).to_have_accessible_name("近 7 天共 3 轮 · 3 分钟")
+
+    def test_week_rolls_forward_without_losing_the_lifetime_count(self):
+        self.page.set_viewport_size({"width": 320, "height": 568})
+        self.click("近 7 天")
+        for n in range(1, 10):
+            if n > 1:
+                self.clock.fast_forward(86_400_000 - 60_000)
+            self.click("开始" if n == 1 else "重来")
+            self.clock.fast_forward(60_000)
+            self.check("00:00", n)
+        self.assertEqual(self.week_rows(), [[f"2026-01-{d:02}", 1, 1] for d in range(9, 2, -1)])
+        self.assertEqual(self.page.evaluate("document.documentElement.scrollWidth"), 320)
+        self.page.reload()
+        self.check("00:00", 9)
+        self.assertEqual(self.page.evaluate("JSON.parse(localStorage.getItem('pomodoro:v1')).timer.history.length"), 6)
+        self.click("近 7 天")
+        expect(self.page.get_by_role("table")).to_have_accessible_name("近 7 天共 7 轮 · 7 分钟")
+
+    def test_corrupt_history_entries_do_not_duplicate_or_replace_valid_days(self):
+        self.page.evaluate("""() => {
+            const save = JSON.parse(localStorage.getItem("pomodoro:v1"));
+            save.timer.rounds = 5;
+            save.timer.daily = {day:"2026-1-1", rounds:1, minutes:20};
+            save.timer.history = [
+                null, {day:"2026-1-1", rounds:1, minutes:20},
+                {day:"2025-12-32", rounds:1, minutes:4},
+                {day:"2025-12-31", rounds:2, minutes:-1},
+                {day:"2025-12-30", rounds:3, minutes:35},
+                {day:"2025-12-29", rounds:3, minutes:40},
+            ];
+            localStorage.setItem("pomodoro:v1", JSON.stringify(save));
+        }""")
+        self.page.reload()
+        self.check("01:00", 5)
+        self.click("近 7 天")
+        expect(self.page.get_by_role("table")).to_have_accessible_name("近 7 天共 4 轮 · 55 分钟")
+        self.assertEqual(self.week_rows()[2], ["2025-12-30", 3, 35])
+
+    def test_week_uses_calendar_days_across_daylight_saving(self):
+        context = self.browser.new_context(timezone_id="America/New_York")
+        self.addCleanup(context.close)
+        context.route("**/*", lambda route: self.serve(route, BASE))
+        page = context.new_page()
+        # March 8 has only 23 hours in this time zone.
+        page.clock.install(time=datetime(2026, 3, 9, 4, 5, tzinfo=timezone.utc))
+        page.goto(BASE)
+        page.get_by_role("button", name="近 7 天").click()
+        dates = page.locator("#focus-history time").evaluate_all("els => els.map(el => el.dateTime)")
+        self.assertEqual(dates, [f"2026-03-{day:02}" for day in range(9, 2, -1)])
+
     def test_title_and_live_status_follow_transitions_only(self):
         status = self.page.get_by_role("status")
         expect(status).to_have_text("专注", timeout=1000)

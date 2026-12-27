@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { Button } from "./components/Button";
+import { FocusHistory } from "./components/FocusHistory";
 import { MinuteInput } from "./components/MinuteInput";
 import { usePreset } from "./hooks/usePreset";
 import { useTimer, type Mode } from "./hooks/useTimer";
@@ -22,7 +23,7 @@ export default function App() {
   const focusDuration = useRef<HTMLInputElement>(null);
   const {
     mode, rounds, running, paused, durations, switchMode, toggleTimer, setDuration, remaining, progress,
-    nextMode, startNext, resetDurations, durationChanged, hasCustomDurations, today, storageError,
+    nextMode, startNext, resetDurations, durationChanged, hasCustomDurations, week, storageError,
   } = useTimer();
   const time = format(remaining);
   const finished = remaining === 0;
@@ -46,7 +47,7 @@ export default function App() {
       </header>
 
       <main className="max-w-[34rem] mx-auto px-6 py-section-md [@media(max-height:42rem)]:py-r3 flex flex-col items-center compact:grid compact:grid-cols-[12rem_1fr] compact:gap-x-r3 compact:justify-items-center">
-        <div className="flex border-[1.5px] border-[var(--color-border)] rounded-[var(--radius-button)] overflow-hidden mb-section-sm compact:mb-0">
+        <div className="flex border-[1.5px] border-[var(--color-border)] rounded-[var(--radius-button)] overflow-hidden mb-8 [@media(min-height:36rem)]:mb-section-sm compact:mb-0">
           {(Object.keys(MODES) as Mode[]).map((m) => (
             <button
               key={m}
@@ -97,13 +98,7 @@ export default function App() {
           </Button>
         </div>
 
-        <div className="flex flex-wrap justify-center gap-x-4 gap-y-1 mb-section-md compact:mb-r3 type-body-sm tabular-nums text-[var(--color-text-muted)]">
-          <span>今日专注 {today.rounds} 轮 · {today.minutes} 分钟</span>
-          <span>累计 {rounds} 轮</span>
-          {storageError && (
-            <p role="note" className="w-full text-center">本地存储不可用，刷新或关闭页面可能丢失进度。</p>
-          )}
-        </div>
+        <FocusHistory days={week} rounds={rounds} storageError={storageError} />
 
         <div className="w-full compact:col-span-2 compact:mt-r3 flex items-center justify-between gap-2 pb-2 mb-4 border-b-[1.5px] border-[var(--color-border)]">
           <h2 className="type-h3">时长设置</h2>
