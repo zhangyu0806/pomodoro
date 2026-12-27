@@ -11,18 +11,27 @@ export function offline(fonts: string[]): Plugin {
     generateBundle(_, bundle) {
       const worker = readFileSync(new URL("./offline-worker.js", import.meta.url), "utf8");
       const shell = Object.keys(bundle).filter((file) => file === "index.html" || /\.(js|css)$/.test(file));
-      if (!shell.includes("index.html")) this.error("Missing offline entry page");
+      const entry = bundle["index.html"];
+      if (entry?.type !== "asset" || typeof entry.source !== "string") this.error("Missing offline entry page");
 
       // HTTP 200 can still contain a host's fallback page or a different release.
+      const digest = (content: string | Uint8Array) => "sha256-" + createHash("sha256").update(content).digest("base64");
       const integrity: Record<string, string> = {};
       for (const file of shell) {
+        if (file === "index.html") continue;
         const item = bundle[file];
-        const content = item.type === "chunk" ? item.code : item.source;
-        integrity[file] = "sha256-" + createHash("sha256").update(content).digest("base64");
+        integrity[file] = digest(item.type === "chunk" ? item.code : item.source);
       }
+      // Before the worker is installed, even an empty JS response can appear
+      // to load successfully. Let the browser trigger the page's retry UI.
+      entry.source = entry.source.replace(/<script\b[^>]*\bsrc="\.\/([^"]+)"[^>]*>/g, (tag, path) => {
+        if (!integrity[path]) this.error(`Missing entry script: ${path}`);
+        return tag.replace("<script ", `<script integrity="${integrity[path]}" `);
+      });
+      integrity["index.html"] = digest(entry.source);
       for (const file of fonts) {
         const content = readFileSync(new URL(`../public/${file}`, import.meta.url));
-        integrity[file] = "sha256-" + createHash("sha256").update(content).digest("base64");
+        integrity[file] = digest(content);
       }
       const version = createHash("sha256").update(worker).update(JSON.stringify(integrity)).digest("hex");
       const manifest = { version, shell, fonts, integrity };

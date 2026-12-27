@@ -429,6 +429,24 @@ class OfflineTest(unittest.TestCase):
         self.page.get_by_role("link", name="重新加载").click()
         expect(self.page.get_by_role("timer")).to_have_text("25:00")
 
+    def test_first_visit_rejects_empty_or_wrong_script_with_success_status(self):
+        script = next(name for name in self.site.files if "/assets/" in name and name.endswith(".js"))
+        original = self.site.files[script]
+        for wrong in (b"", b"window.wrongBuild = true"):
+            self.site.files[script] = wrong
+            self.page.goto(self.base)
+            expect(self.page.get_by_role("heading", name="番茄钟加载失败")).to_be_visible()
+            expect(self.page.get_by_role("link", name="重新加载")).to_be_visible()
+            self.assertFalse(self.page.evaluate("!!window.wrongBuild"))
+            self.assertIsNone(self.page.evaluate("localStorage.getItem('pomodoro:v1')"))
+        self.site.files[script] = original
+        self.page.get_by_role("link", name="重新加载").click()
+        expect(self.page.get_by_role("timer")).to_have_text("25:00")
+        self.page.wait_for_function("!!navigator.serviceWorker.controller")
+        self.stop_site()
+        self.page.reload()
+        expect(self.page.get_by_role("timer")).to_have_text("25:00")
+
     def test_stalled_script_offers_retry_and_can_still_resume_without_a_reload(self):
         self.page.add_init_script("Object.defineProperty(navigator, 'serviceWorker', {value: undefined})")
         start = datetime(2026, 1, 1, tzinfo=timezone.utc)
