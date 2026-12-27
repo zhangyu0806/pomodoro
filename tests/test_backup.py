@@ -1,5 +1,6 @@
 """Only synthetic browser data is used for file import/export tests."""
 
+from datetime import datetime, timezone
 import json
 import unittest
 
@@ -125,6 +126,39 @@ class BackupTest(BrowserTest):
         self.page.reload()
         self.check("02:00", 0)
 
+    def test_export_reads_newer_pause_before_delayed_storage_event(self):
+        self.page.add_init_script("""window.addEventListener('storage',
+            event => event.stopImmediatePropagation(), true)""")
+        self.page.reload()
+        self.click("开始")
+        self.clock.fast_forward(20_000)
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        other.get_by_role("button", name="暂停").click()
+        self.clock.fast_forward(9_000)
+        self.check("00:31", 0)
+        self.open_backup()
+        timer = json.loads(self.download())["session"]["timer"]
+        self.assertEqual(timer["remainingMs"], 40_000)
+        self.assertTrue(timer["paused"])
+        self.check("00:40", 0)
+
+    def test_deadline_while_preview_is_open_prevents_stale_restore(self):
+        self.open_backup()
+        raw = self.download()
+        self.click("开始")
+        self.select(raw)
+        expect(self.page.get_by_role("button", name="确认恢复")).to_be_visible()
+        # The tab wakes with a pending timer callback. The user's click arrives first.
+        now = self.page.evaluate("Date.now()")
+        self.clock.set_system_time(datetime.fromtimestamp(now / 1000 + 61, timezone.utc))
+        self.click("确认恢复")
+        expect(self.page.get_by_text("未恢复备份", exact=False)).to_be_visible()
+        self.check("00:00", 1)
+        self.page.reload()
+        self.check_today(1, 1)
+        self.check("00:00", 1)
+
     def test_slow_file_cannot_replace_a_newer_selection_or_reopen_a_preview(self):
         self.open_backup()
         raw = self.download()
@@ -152,6 +186,10 @@ class BackupTest(BrowserTest):
             expect(self.page.get_by_role("button", name="确认恢复")).to_have_count(0)
 
     def test_keyboard_can_exit_restore_preview_without_losing_focus(self):
+        # Keep Playwright's native dialog interception active between key presses.
+        # Chromium can otherwise cancel a dialog while interception is being re-enabled.
+        choosers = []
+        self.page.on("filechooser", lambda dialog: choosers.append(dialog))
         self.open_backup()
         raw = self.download()
         self.click("恢复默认时长")
@@ -173,6 +211,7 @@ class BackupTest(BrowserTest):
             expect(confirm).to_have_count(0)
             expect(choose).to_be_focused()
             self.check("01:00" if action == "confirm" else "25:00", 0)
+        self.assertEqual(len(choosers), 3)
 
 
 if __name__ == "__main__":

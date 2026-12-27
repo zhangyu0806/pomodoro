@@ -14,7 +14,7 @@ export default function App() {
   const {
     mode, rounds, running, paused, durations, switchMode, toggleTimer, setDuration, remaining, progress,
     nextMode, startNext, resetDurations, durationChanged, hasCustomDurations, week, storageError,
-    session, snapshot, applyBackup,
+    sessionForExport, snapshot, applyBackup,
   } = useTimer();
   const time = formatTime(remaining);
   const finished = remaining === 0;
@@ -130,7 +130,7 @@ export default function App() {
             恢复默认时长
           </Button>
         )}
-        <LocalBackup session={session} snapshot={snapshot} applyBackup={applyBackup} />
+        <LocalBackup rounds={rounds} sessionForExport={sessionForExport} snapshot={snapshot} applyBackup={applyBackup} />
       </main>
     </div>
   );

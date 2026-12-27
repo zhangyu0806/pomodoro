@@ -24,29 +24,30 @@ export function useTimer() {
     : rounds % LONG_BREAK_INTERVAL === 0 ? "long" : "short";
 
   // A suspended tab may wake before its storage events arrive.
-  const sync = useCallback(() => {
+  const sync = useCallback((): Session | null => {
     const raw = readStorage(KEY);
     if (raw === undefined) {
       setStorageError(true);
-      return false;
+      return null;
     }
     if (raw !== stored.current) {
       // A newer edit in another tab supersedes any local retry.
       stored.current = raw;
       pending.current = null;
       setStorageError(false);
-      setSession(restore(raw));
-      return true;
+      const latest = restore(raw);
+      setSession(latest);
+      return latest;
     }
     const next = pending.current;
     if (next !== null && next !== raw && !writeStorage(KEY, next)) {
       setStorageError(true);
-      return false;
+      return null;
     }
     stored.current = next ?? raw;
     pending.current = null;
     setStorageError(false);
-    return false;
+    return null;
   }, []);
 
   // A running timer is defined by its deadline. Avoid writing every display tick.
@@ -59,10 +60,21 @@ export function useTimer() {
     sync();
   }, [snapshot, sync]);
 
+  function sessionForExport() {
+    // Another tab may have paused while this page's storage events were delayed.
+    return sync() ?? { durations, timer };
+  }
+
   function applyBackup(next: Session, expected: string) {
     // Do not replace changes from another tab or an edit made during the preview.
     if (expected !== snapshot || stored.current !== readStorage(KEY)) {
       sync();
+      return false;
+    }
+    // A user action can run before the first timer callback after waking from sleep.
+    const now = Date.now();
+    if (deadline !== null && deadline <= now) {
+      setSession({ durations, timer: advance(timer, now) });
       return false;
     }
     const raw = JSON.stringify(next);
@@ -149,7 +161,7 @@ export function useTimer() {
 
   return {
     mode, rounds, running, paused, durations, switchMode, toggleTimer, setDuration, resetDurations, storageError,
-    week, session: { durations, timer }, snapshot, applyBackup,
+    week, sessionForExport, snapshot, applyBackup,
     nextMode, startNext, durationChanged: durations[mode] * 60_000 !== durationMs,
     hasCustomDurations: MODES.some((m) => durations[m] !== DEFAULTS[m]),
     remaining: Math.ceil(remainingMs / 1000),

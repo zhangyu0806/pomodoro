@@ -5,7 +5,8 @@ import { Button } from "./Button";
 import { OfflineStatus } from "./OfflineStatus";
 
 interface Props {
-  session: Session;
+  rounds: number;
+  sessionForExport: () => Session;
   snapshot: string;
   applyBackup: (next: Session, expected: string) => boolean;
 }
@@ -20,7 +21,7 @@ function download(session: Session) {
   window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
-export function LocalBackup({ session, snapshot, applyBackup }: Props) {
+export function LocalBackup({ rounds, sessionForExport, snapshot, applyBackup }: Props) {
   const picker = useRef<HTMLInputElement>(null);
   const chooseButton = useRef<HTMLButtonElement>(null);
   const selection = useRef(0);
@@ -75,7 +76,7 @@ export function LocalBackup({ session, snapshot, applyBackup }: Props) {
         文件保存在本机。导出时会保存剩余时间，原计时继续，恢复后保持暂停。
       </p>
       <div className="flex flex-wrap gap-2 mt-3">
-        <Button variant="ghost" onClick={() => download(session)}>导出备份</Button>
+        <Button variant="ghost" onClick={() => download(sessionForExport())}>导出备份</Button>
         <Button ref={chooseButton} variant="ghost" onClick={() => picker.current?.click()}>选择备份</Button>
         <input
           hidden ref={picker} type="file" accept=".json,application/json" aria-label="备份文件"
@@ -96,7 +97,7 @@ export function LocalBackup({ session, snapshot, applyBackup }: Props) {
               {MODE_NAMES[incoming.timer.mode]}{incoming.timer.paused ? "已暂停" : incoming.timer.remainingMs ? "待开始" : "已结束"}
               {" · "}{formatTime(Math.ceil(incoming.timer.remainingMs / 1000))}
             </p>
-            <p>恢复将替换本机的计时、时长和统计（当前累计 {session.timer.rounds} 轮）。需要保留原记录时，请先导出备份。</p>
+            <p>恢复将替换本机的计时、时长和统计（当前累计 {rounds} 轮）。需要保留原记录时，请先导出备份。</p>
             <div className="flex flex-wrap gap-2">
               <Button variant="ghost" onClick={closePreview}>取消</Button>
               <Button variant="cta" onClick={confirm}>确认恢复</Button>
