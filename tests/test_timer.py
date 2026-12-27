@@ -624,6 +624,159 @@ class TimerTest(BrowserTest):
         self.click("重来")
         self.check("02:00", 1)
 
+    def rewind_clock(self, seconds=30):
+        now = self.page.evaluate("Date.now()")
+        self.clock.set_system_time(datetime.fromtimestamp(now / 1000 - seconds, timezone.utc))
+
+    def test_clock_rollback_then_immediate_reload_keeps_remaining_time(self):
+        self.click("开始")
+        self.clock.fast_forward(10_750)
+        self.page.get_by_role("slider").first.press("ArrowRight")
+        self.rewind_clock()
+        self.page.reload()  # No tick after the clock changed.
+        self.check("00:50", 0)
+        expect(self.page.get_by_role("status")).to_have_text("专注中")
+        self.clock.fast_forward(49_249)
+        self.check("00:01", 0)
+        self.clock.fast_forward(1)
+        self.check("00:00", 1)
+        self.page.reload()
+        self.check_today(1, 1)
+        self.click("重来")
+        self.check("02:00", 1)
+
+    def test_clock_rollback_after_halfway_does_not_freeze_or_extend_a_round(self):
+        self.click("开始")
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        self.clock.fast_forward(40_000)
+        self.rewind_clock()
+        self.clock.fast_forward(1_000)
+        self.check("00:19", 0)
+        expect(other.get_by_role("timer")).to_have_text("00:19")
+        self.page.reload()
+        self.check("00:19", 0)
+        self.clock.fast_forward(19_000)
+        self.check("00:00", 1)
+        expect(other.get_by_role("status")).to_have_text("专注已完成")
+        self.page.reload()
+        self.check_today(1, 1)
+
+    def test_clock_rollback_before_pause_and_during_break(self):
+        self.click("开始")
+        self.clock.fast_forward(20_000)
+        self.clock.run_for(750)
+        self.rewind_clock()
+        self.click("暂停")
+        self.clock.fast_forward(60_000)
+        self.page.reload()
+        self.check("00:40", 0)
+        self.click("继续")
+        self.clock.fast_forward(39_250)
+        self.click("开始短休")
+        self.clock.fast_forward(15_000)
+        self.rewind_clock()
+        self.page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        self.clock.fast_forward(285_000)
+        expect(self.page.get_by_role("status")).to_have_text("短休已结束")
+        self.page.reload()
+        self.check_today(1, 1)
+
+    def test_clock_rollback_while_away_uses_last_seen_remainder_and_corrected_day(self):
+        self.clock.set_system_time(datetime(2026, 1, 1, 15, 59, 15, tzinfo=timezone.utc))
+        self.click("开始")  # Original deadline 00:00:15 in Taipei.
+        self.clock.fast_forward(10_000)
+        self.page.goto("about:blank")
+        self.rewind_clock()
+        self.page.goto(BASE)
+        self.check("00:50", 0)
+        expect(self.page.get_by_role("status")).to_have_text("专注中")
+        self.clock.fast_forward(50_000)
+        self.check_today(1, 1)
+        self.clock.fast_forward(30_000)
+        self.page.reload()
+        self.check("00:00", 1)
+        self.check_today(0, 0)
+        day = self.page.evaluate("JSON.parse(localStorage.getItem('pomodoro:v1')).timer.daily.day")
+        self.assertEqual(day, "2026-1-1")
+
+    def test_clock_rollback_on_stale_page_cannot_overwrite_other_tabs_pause(self):
+        self.page.add_init_script("""window.addEventListener('storage',
+            event => event.stopImmediatePropagation(), true)""")
+        self.page.reload()
+        self.click("开始")
+        self.clock.fast_forward(12_000)
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        other.get_by_role("button", name="暂停").click()
+        self.rewind_clock()
+        self.page.reload()
+        self.check("00:48", 0)
+        expect(self.page.get_by_role("status")).to_have_text("专注已暂停")
+        self.clock.fast_forward(90_000)
+        self.check("00:48", 0)
+        self.check_today(0, 0)
+
+    def test_clock_rollback_new_tab_before_the_next_tick_uses_live_progress(self):
+        self.click("开始")
+        self.clock.fast_forward(10_000)
+        self.rewind_clock()
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        expect(other.get_by_role("timer")).to_have_text("00:50")
+        self.clock.fast_forward(50_000)
+        self.check("00:00", 1)
+        expect(other.get_by_text("累计 1 轮", exact=True)).to_be_visible()
+        self.page.reload()
+        self.check_today(1, 1)
+
+    def test_pause_arriving_between_first_render_and_storage_subscription(self):
+        self.click("开始")
+        self.clock.fast_forward(10_000)
+        other = self.page.context.new_page()
+        other.add_init_script("""(() => {
+            // Simulate the other tab's pause arriving before listeners are ready.
+            window.addEventListener('pageshow', e => e.stopImmediatePropagation(), true);
+            const listen = window.addEventListener;
+            window.addEventListener = function(type, ...args) {
+                if (type === 'storage' && document.querySelector('[role=timer]')) {
+                    window.addEventListener = listen;
+                    const save = JSON.parse(localStorage.getItem('pomodoro:v1'));
+                    save.timer.remainingMs = save.timer.deadline - Date.now();
+                    save.timer.deadline = null;
+                    save.timer.paused = true;
+                    localStorage.setItem('pomodoro:v1', JSON.stringify(save));
+                }
+                return listen.call(this, type, ...args);
+            };
+        })()""")
+        other.goto(BASE)
+        expect(self.page.get_by_role("status")).to_have_text("专注已暂停")
+        expect(other.get_by_role("status")).to_have_text("专注已暂停")
+        self.clock.fast_forward(60_000)
+        expect(other.get_by_role("timer")).to_have_text("00:50")
+        self.check("00:50", 0)
+
+    def test_corrupt_checkpoint_does_not_affect_recovery_or_cause_tick_writes(self):
+        self.click("开始")
+        self.clock.fast_forward(10_000)
+        self.page.goto("about:blank")
+        self.page.add_init_script("""(() => {
+            localStorage.setItem('pomodoro:checkpoint', '{invalid');
+            window.writes = 0;
+            const write = Storage.prototype.setItem;
+            Storage.prototype.setItem = function(...args) {
+                window.writes++;
+                return write.apply(this, args);
+            };
+        })()""")
+        self.page.goto(BASE)
+        self.check("00:50", 0)
+        writes = self.page.evaluate("window.writes")
+        self.clock.run_for(20_000)
+        self.check("00:30", 0)
+        self.assertEqual(self.page.evaluate("window.writes"), writes)
+
     def test_paused_break_survives_reopening(self):
         self.click("短休")
         self.page.get_by_role("slider").nth(1).press("Home")

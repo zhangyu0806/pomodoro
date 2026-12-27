@@ -1,22 +1,47 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { recentDays } from "../history";
 import { readStorage, writeStorage } from "../storage";
 import {
   DEFAULTS, MODES, advance, configure, freshTimer, isPaused, restore, start, validMinutes,
-  type Mode, type Session,
+  type Mode, type Session, type Timer,
 } from "../session";
 
 const KEY = "pomodoro:v1";
+const CHECKPOINT = "pomodoro:checkpoint";
 const LONG_BREAK_INTERVAL = 4;
+
+function loadSession(raw: string | null) {
+  return restore(raw, readStorage(CHECKPOINT));
+}
+
+// Wall time includes sleep. While this document is alive, the monotonic clock
+// also tells us if the wall clock moved backwards since this round started.
+function trackDeadline(deadline: number | null) {
+  let origin = Date.now() - Math.round(performance.now());
+  return () => {
+    const now = Date.now();
+    const sample = now - Math.round(performance.now());
+    origin = Math.max(origin, sample);
+    const rollback = origin - sample;
+    // Ignore differences caused by browser clock precision.
+    const target = deadline !== null && rollback >= 1000 ? deadline - rollback : deadline;
+    const update = (timer: Timer) => advance(
+      target !== deadline && timer.deadline === deadline ? { ...timer, deadline: target } : timer, now,
+    );
+    return { now, target, update };
+  };
+}
 
 export function useTimer() {
   const [initial] = useState(() => readStorage(KEY) ?? null);
   const stored = useRef(initial);
   const pending = useRef<string | null>(null);
   const [storageError, setStorageError] = useState(false);
-  const [{ durations, timer }, setSession] = useState(() => restore(initial));
+  const [{ durations, timer }, setSession] = useState(() => loadSession(initial));
   const [today, setToday] = useState(() => new Date().setHours(0, 0, 0, 0));
   const { mode, deadline, remainingMs, durationMs, rounds, daily, history } = timer;
+  const readClock = useMemo(() => trackDeadline(deadline), [deadline]);
   const week = useMemo(() => recentDays(today, { rounds, daily, history }), [today, rounds, daily, history]);
   const running = deadline !== null;
   const paused = isPaused(timer);
@@ -35,7 +60,15 @@ export function useTimer() {
       stored.current = raw;
       pending.current = null;
       setStorageError(false);
-      const latest = restore(raw);
+      const latest = loadSession(raw);
+      // A new tab may have recovered our last checkpoint before our next tick.
+      // Only this same running round can benefit from the live clock reading.
+      if (deadline !== null && latest.timer.recoveredFrom === deadline && latest.timer.deadline !== null) {
+        const { now, target } = readClock();
+        if (target !== null && target < latest.timer.deadline) {
+          latest.timer = advance({ ...latest.timer, deadline: target }, now);
+        }
+      }
       setSession(latest);
       return latest;
     }
@@ -48,7 +81,7 @@ export function useTimer() {
     pending.current = null;
     setStorageError(false);
     return null;
-  }, []);
+  }, [deadline, readClock]);
 
   // A running timer is defined by its deadline. Avoid writing every display tick.
   const snapshot = JSON.stringify({
@@ -62,7 +95,7 @@ export function useTimer() {
 
   function sessionForExport() {
     // Another tab may have paused while this page's storage events were delayed.
-    return sync() ?? { durations, timer };
+    return sync() ?? { durations, timer: readClock().update(timer) };
   }
 
   function applyBackup(next: Session, expected: string) {
@@ -72,9 +105,9 @@ export function useTimer() {
       return false;
     }
     // A user action can run before the first timer callback after waking from sleep.
-    const now = Date.now();
-    if (deadline !== null && deadline <= now) {
-      setSession({ durations, timer: advance(timer, now) });
+    const { now, target, update } = readClock();
+    if (target !== null && target <= now) {
+      setSession({ durations, timer: update(timer) });
       return false;
     }
     const raw = JSON.stringify(next);
@@ -86,9 +119,9 @@ export function useTimer() {
   }
 
   function switchMode(next: Mode) {
-    const now = Date.now();
+    const { update } = readClock();
     setSession(({ durations, timer }) => ({
-      durations, timer: freshTimer(next, durations[next], advance(timer, now)),
+      durations, timer: freshTimer(next, durations[next], update(timer)),
     }));
   }
 
@@ -111,11 +144,13 @@ export function useTimer() {
   }
 
   function toggleTimer() {
-    const now = Date.now();
+    const { now, update } = readClock();
     setSession(({ timer, durations }) => {
       if (timer.deadline !== null) {
-        const next = advance(timer, now);
-        return { durations, timer: { ...next, deadline: null, paused: next.remainingMs > 0 } };
+        const next = update(timer);
+        return { durations, timer: {
+          ...next, deadline: null, recoveredFrom: undefined, paused: next.remainingMs > 0,
+        } };
       }
       const next = timer.remainingMs === 0
         ? freshTimer(timer.mode, durations[timer.mode], timer) : timer;
@@ -126,11 +161,11 @@ export function useTimer() {
   useEffect(() => {
     let timeout: number;
     // The deadline measures elapsed time. Callbacks only refresh the display.
-    const refresh = (event?: Event) => {
+    const refresh = (event?: Event | "subscribe") => {
       window.clearTimeout(timeout);
-      const now = Date.now();
+      const { now, target, update } = readClock();
       setToday(new Date(now).setHours(0, 0, 0, 0));
-      const left = deadline === null ? 0 : deadline - now;
+      const left = target === null ? 0 : target - now;
       if (left > 0) {
         timeout = window.setTimeout(refresh, left % 1000 || 1000);
       } else {
@@ -138,26 +173,42 @@ export function useTimer() {
         const midnight = new Date(now).setHours(24, 0, 0, 0);
         timeout = window.setTimeout(refresh, midnight - now);
       }
-      if ((event || left <= 0) && sync()) return;
+      if ((event || left <= 0 || target !== deadline) && sync()) return;
       if (deadline === null) return;
+      if (event === "subscribe") checkpoint();
       setSession((state) => state.timer.deadline === deadline
-        ? { ...state, timer: advance(state.timer, now) }
+        ? { ...state, timer: update(state.timer) }
         : state);
+    };
+    const checkpoint = () => {
+      const seen = Date.now();
+      if (deadline !== null && seen < deadline && stored.current === readStorage(KEY)) {
+        writeStorage(CHECKPOINT, JSON.stringify({ deadline, seen }));
+      }
+    };
+    const onPageHide = (event: Event) => {
+      // A reload can happen before the next tick. Commit the corrected deadline
+      // through the normal storage conflict check before the document goes away.
+      if (readClock().target !== deadline) flushSync(() => refresh(event));
+      else checkpoint();
     };
     const onStorage = (event: StorageEvent) => {
       if (event.key === KEY || event.key === null) sync();
     };
-    refresh();
     window.addEventListener("storage", onStorage);
+    // An edit may already have arrived between first render and subscription.
+    refresh("subscribe");
     document.addEventListener("visibilitychange", refresh);
     window.addEventListener("pageshow", refresh);
+    window.addEventListener("pagehide", onPageHide);
     return () => {
       window.clearTimeout(timeout);
       window.removeEventListener("storage", onStorage);
       document.removeEventListener("visibilitychange", refresh);
       window.removeEventListener("pageshow", refresh);
+      window.removeEventListener("pagehide", onPageHide);
     };
-  }, [deadline, sync]);
+  }, [deadline, readClock, sync]);
 
   return {
     mode, rounds, running, paused, durations, switchMode, toggleTimer, setDuration, resetDurations, storageError,

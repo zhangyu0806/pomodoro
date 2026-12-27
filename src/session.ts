@@ -16,6 +16,7 @@ export type Timer = Totals & {
   durationMs: number;
   remainingMs: number;
   deadline: number | null;
+  recoveredFrom?: number;
   paused?: boolean;
 };
 
@@ -25,7 +26,7 @@ export function freshTimer(mode: Mode, minutes: number, { rounds, daily, history
 }
 
 export function start(timer: Timer, now: number): Timer {
-  return { ...timer, deadline: now + timer.remainingMs, paused: false };
+  return { ...timer, deadline: now + timer.remainingMs, recoveredFrom: undefined, paused: false };
 }
 
 export function isPaused(timer: Timer): boolean {
@@ -46,7 +47,7 @@ export function advance(timer: Timer, now: number): Timer {
   if (timer.deadline === null) return timer;
   const remainingMs = Math.max(0, Math.min(timer.remainingMs, timer.deadline - now));
   if (remainingMs > 0) return { ...timer, remainingMs };
-  const finished = { ...timer, remainingMs: 0, deadline: null };
+  const finished = { ...timer, remainingMs: 0, deadline: null, recoveredFrom: undefined };
   if (timer.mode !== "focus") return finished;
 
   // A tab can reopen days later. Credit the actual deadline and original duration.
@@ -65,18 +66,35 @@ export function validTimer(timer: Timer, now: number) {
       timer.deadline > 0 && timer.deadline <= now + timer.durationMs));
 }
 
-export function restore(raw: string | null): Session {
+// Across documents the monotonic clock is gone. If the wall clock is now
+// earlier than the last observation of this deadline, resume that remainder.
+function recoverDeadline(timer: Timer, now: number, checkpoint?: string | null): Timer {
+  if (!timer?.deadline || !checkpoint) return timer;
+  try {
+    const { deadline, seen } = JSON.parse(checkpoint);
+    if (timer.deadline === deadline && Number.isSafeInteger(seen) &&
+        now < seen && seen < deadline && validTimer(timer, seen)) {
+      return { ...timer, deadline: now + (deadline - seen), recoveredFrom: deadline };
+    }
+  } catch {
+    // A damaged checkpoint must never invalidate the session itself.
+  }
+  return timer;
+}
+
+export function restore(raw: string | null, checkpoint?: string | null): Session {
   const initial = { durations: DEFAULTS, timer: freshTimer("focus", DEFAULTS.focus) };
   if (!raw) return initial;
   try {
-    const { durations: saved, timer }: Session = JSON.parse(raw);
+    const { durations: saved, timer: original }: Session = JSON.parse(raw);
     // Recover independent settings and counts even if the active timer is damaged.
     const durations = { ...DEFAULTS };
     for (const mode of MODES) {
       if (validMinutes(saved?.[mode])) durations[mode] = saved[mode];
     }
-    const totals = restoreTotals(timer);
+    const totals = restoreTotals(original);
     const now = Date.now();
+    const timer = recoverDeadline(original, now, checkpoint);
     if (!validTimer(timer, now)) {
       return { durations, timer: freshTimer("focus", durations.focus, totals) };
     }
