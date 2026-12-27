@@ -1,6 +1,17 @@
 import { useEffect, useState } from "react";
 
 export function OfflineStatus() {
+  if (document.documentElement.hasAttribute("data-standalone")) {
+    return (
+      <p className="mt-2 text-[var(--color-text-muted)]">
+        单文件版可直接离线使用。移动文件或更换浏览器前，请先导出备份。
+      </p>
+    );
+  }
+  return <CacheStatus />;
+}
+
+function CacheStatus() {
   const [ready, setReady] = useState<boolean | null>(null);
 
   useEffect(() => {

@@ -1,0 +1,39 @@
+import type { Plugin } from "vite";
+
+/** Build a second, self-contained document for opening from disk without a server. */
+export function standalone(): Plugin {
+  return {
+    name: "pomodoro-standalone",
+    apply: "build",
+    enforce: "post",
+    generateBundle(_, bundle) {
+      const entry = bundle["index.html"];
+      if (entry?.type !== "asset" || typeof entry.source !== "string") {
+        this.error("Missing HTML entry for the standalone timer");
+      }
+      // No font files or links to optional local fonts travel with the portable copy.
+      const html = entry.source
+        .replace("<html ", "<html data-standalone ")
+        .replace(/<style\b[^>]*data-local-fonts[^>]*>[^]*?<\/style>/gi, "")
+        .replace(/<script\b[^>]*\bsrc="\.\/([^"]+)"[^>]*><\/script>/g, (_, path) => {
+          const script = bundle[path];
+          if (script?.type !== "chunk" || script.imports.length || script.dynamicImports.length) {
+            this.error(`Standalone script must be a single bundle: ${path}`);
+          }
+          return `<script type="module">${script.code.replace(/<\/script/gi, "<\\/script")}</script>`;
+        })
+        .replace(/<link\b[^>]*\bhref="\.\/([^"]+\.css)"[^>]*>/g, (_, path) => {
+          const style = bundle[path];
+          if (style?.type !== "asset" || typeof style.source !== "string") {
+            this.error(`Missing standalone stylesheet: ${path}`);
+          }
+          return `<style>${style.source.replace(/<\/style/gi, "<\\/style")}</style>`;
+        });
+      if (!html.includes('<script type="module">') || !html.includes("<style>") ||
+          /<(script|link)\b[^>]+\b(src|href)=|@font-face/i.test(html)) {
+        this.error("Standalone timer still contains external assets");
+      }
+      this.emitFile({ type: "asset", fileName: "pomodoro.html", source: html });
+    },
+  };
+}

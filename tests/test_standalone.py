@@ -1,0 +1,79 @@
+"""Exercise the standalone artifact with no website, server or browser profile."""
+
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import re
+from tempfile import TemporaryDirectory
+import unittest
+
+from playwright.sync_api import expect, sync_playwright
+
+
+class StandaloneTest(unittest.TestCase):
+    def test_open_from_disk_restart_and_recover_without_network(self):
+        with TemporaryDirectory(prefix="pomo-") as directory, sync_playwright() as playwright:
+            browser = getattr(playwright, os.environ.get("POMODORO_BROWSER", "chromium"))
+            root = Path(directory)
+            source = Path(__file__).resolve().parents[1] / "dist" / "pomodoro.html"
+            target = root / "离线 试用 #1" / "番茄钟.html"
+            target.parent.mkdir()
+            target.write_bytes(source.read_bytes())
+            requests, errors = [], []
+
+            def launch():
+                return closing(browser.launch_persistent_context(root / "profile", headless=True))
+
+            def open_timer(context):
+                def deny(route):
+                    requests.append(route.request.url)
+                    route.abort()
+
+                context.route(re.compile(r"^https?://"), deny)
+                page = context.new_page()
+                page.set_default_timeout(5000)
+                page.on("pageerror", lambda error: errors.append(str(error)))
+                page.goto(target.as_uri())
+                expect(page.get_by_role("timer")).to_be_visible()
+                self.assertEqual(page.evaluate("performance.getEntriesByType('resource').map(e => e.name)"), [])
+                return page
+
+            with launch() as context:
+                page = open_timer(context)
+                expect(page.get_by_role("timer")).to_have_text("25:00")
+                page.get_by_role("slider", name="专注时长").press("Home")
+                page.get_by_role("button", name="切到暗色").click()
+                page.get_by_role("button", name="开始", exact=True).click()
+                page.get_by_role("button", name="暂停").click()
+                expect(page.get_by_role("status")).to_have_text("专注已暂停")
+                saved = page.evaluate("localStorage.getItem('pomodoro:v1')")
+                page.locator("summary").click()
+                expect(page.get_by_text("单文件版可直接离线使用", exact=False)).to_be_visible()
+                with page.expect_download() as info:
+                    page.get_by_role("button", name="导出备份").click()
+                backup = info.value.path().read_bytes()
+                self.assertEqual(json.loads(backup)["session"], json.loads(saved))
+
+            with launch() as context:
+                page = open_timer(context)
+                expect(page.get_by_role("status")).to_have_text("专注已暂停")
+                expect(page.locator("html")).to_have_attribute("data-theme", "dark")
+                self.assertEqual(page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+                page.get_by_role("button", name="重置").click()
+                page.get_by_role("button", name="恢复默认时长").click()
+                page.locator("summary").click()
+                page.locator('input[type="file"]').set_input_files({
+                    "name": "timer.json", "mimeType": "application/json", "buffer": backup,
+                })
+                page.get_by_role("button", name="确认恢复").click()
+                expect(page.get_by_role("status")).to_have_text("专注已暂停")
+                page.get_by_role("button", name="继续").click()
+                page.reload()
+                expect(page.get_by_role("status")).to_have_text("专注中")
+            self.assertEqual(requests, [])
+            self.assertEqual(errors, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

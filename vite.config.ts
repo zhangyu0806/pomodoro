@@ -3,6 +3,7 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { offline } from "./scripts/offline";
+import { standalone } from "./scripts/standalone";
 
 // The optional webfonts are installed locally by scripts/setup-fonts.sh.
 const fonts = [
@@ -35,9 +36,10 @@ export default defineConfig({
         const css = fonts.map(([family, weight, file]) =>
           `@font-face{font-family:"${family}";font-weight:${weight};font-display:swap;src:url("./fonts/${file}") format("woff2")}`
         ).join("\n");
-        return [{ tag: "style", children: css, injectTo: "head" }];
+        return [{ tag: "style", attrs: { "data-local-fonts": true }, children: css, injectTo: "head" }];
       },
     },
     offline(fonts.map(([, , file]) => `fonts/${file}`)),
+    standalone(),
   ],
 });

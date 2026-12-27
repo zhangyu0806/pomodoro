@@ -17,4 +17,6 @@ async function enableOffline() {
   }
 }
 
-if (import.meta.env.PROD) void enableOffline();
+if (import.meta.env.PROD && !document.documentElement.hasAttribute("data-standalone")) {
+  void enableOffline();
+}
