@@ -87,6 +87,8 @@ class OfflineTest(unittest.TestCase):
         self.page.locator("summary").click()
         text = "离线缓存已就绪" if ready else "离线缓存尚未就绪"
         expect(self.page.get_by_text(text, exact=False)).to_be_visible()
+        if ready:
+            expect(self.page.get_by_role("button", name="下载单文件版")).to_have_count(0)
         self.page.locator("summary").click()
 
     def test_offline_reopen_preserves_settings_and_pause(self):
@@ -178,6 +180,43 @@ class OfflineTest(unittest.TestCase):
         self.page.reload()
         expect(self.page.get_by_role("status")).to_have_text("专注中")
         self.assertEqual(errors, [])
+
+    def test_unavailable_cache_offers_verified_portable_copy_without_user_data(self):
+        self.page.add_init_script("Object.defineProperty(navigator, 'serviceWorker', {value: undefined})")
+        downloads, requests = [], []
+        self.page.on("download", lambda item: downloads.append(item))
+        self.page.on("request", lambda request: requests.append(request.url))
+        self.page.goto(self.base)
+        self.page.get_by_role("slider", name="专注时长").press("Home")
+        self.page.get_by_role("button", name="开始", exact=True).click()
+        self.page.locator("summary").click()
+        button = self.page.get_by_role("button", name="下载单文件版")
+        expect(button).to_be_visible()
+        self.assertNotIn(self.base + "pomodoro.html", requests)
+        saved = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
+        path = "/pomodoro/pomodoro.html"
+        portable = self.site.files.pop(path)
+        button.click()
+        expect(self.page.get_by_text("下载失败", exact=False)).to_be_visible()
+        self.site.files[path] = self.site.files["/pomodoro/index.html"]
+        with self.page.expect_request(self.base + "pomodoro.html"):
+            button.click()
+        expect(self.page.get_by_text("下载失败", exact=False)).to_be_visible()
+        self.assertEqual(downloads, [])
+        self.site.files[path] = portable
+        with self.page.expect_download() as info:
+            button.click()
+        self.assertEqual(info.value.suggested_filename, "番茄钟.html")
+        self.assertEqual(info.value.path().read_bytes(), portable)
+        self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+        self.stop_site()
+        with TemporaryDirectory(prefix="pomo-") as folder:
+            file = Path(folder) / info.value.suggested_filename
+            info.value.save_as(file)
+            self.page.goto(file.as_uri())
+            expect(self.page.get_by_role("timer")).to_have_text("25:00")
+            self.page.locator("summary").click()
+            expect(button).to_have_count(0)
 
     def test_online_visit_repairs_evicted_assets(self):
         self.load()

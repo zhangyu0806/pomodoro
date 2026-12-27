@@ -39,7 +39,8 @@ export default defineConfig({
         return [{ tag: "style", attrs: { "data-local-fonts": true }, children: css, injectTo: "head" }];
       },
     },
-    offline(fonts.map(([, , file]) => `fonts/${file}`)),
     standalone(),
+    // Hash the final website entry after the standalone plugin adds its digest.
+    offline(fonts.map(([, , file]) => `fonts/${file}`)),
   ],
 });

@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { downloadFile } from "../download";
 
 export function OfflineStatus() {
   if (document.documentElement.hasAttribute("data-standalone")) {
@@ -11,7 +12,46 @@ export function OfflineStatus() {
   return <CacheStatus />;
 }
 
+function PortableDownload({ integrity }: { integrity: string }) {
+  const request = useRef<AbortController | null>(null);
+  const [status, setStatus] = useState<"idle" | "loading" | "failed">("idle");
+  useEffect(() => () => request.current?.abort(), []);
+
+  async function download() {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    const timeout = window.setTimeout(() => controller.abort(), 15_000);
+    setStatus("loading");
+    try {
+      const response = await fetch("./pomodoro.html", {
+        cache: "no-store", integrity, signal: controller.signal,
+      });
+      if (!response.ok) throw new Error("Standalone file unavailable");
+      const blob = await response.blob();
+      if (controller.signal.aborted) throw new Error("Standalone download cancelled");
+      downloadFile(blob, "番茄钟.html");
+      setStatus("idle");
+    } catch {
+      setStatus("failed");
+    } finally {
+      window.clearTimeout(timeout);
+      request.current = null;
+    }
+  }
+
+  return (
+    <span className="block mt-2">
+      <button type="button" className="underline cursor-pointer" disabled={status === "loading"} onClick={download}>
+        {status === "loading" ? "正在下载…" : "下载单文件版"}
+      </button>
+      {status === "failed" ? " · 下载失败，请联网刷新后重试。" : "，双击即可离线使用。进度需另行导出。"}
+    </span>
+  );
+}
+
 function CacheStatus() {
+  const integrity = document.documentElement.dataset.portableIntegrity;
   const [ready, setReady] = useState<boolean | null>(null);
 
   useEffect(() => {
@@ -73,6 +113,7 @@ function CacheStatus() {
       {ready === null ? "正在检查离线缓存…" : ready
         ? "离线缓存已就绪，可在此浏览器离线打开。"
         : "离线缓存尚未就绪，请联网后刷新。"}
+      {ready === false && integrity && <PortableDownload integrity={integrity} />}
     </p>
   );
 }

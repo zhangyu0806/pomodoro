@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Plugin } from "vite";
 
 /** Build a second, self-contained document for opening from disk without a server. */
@@ -34,6 +35,9 @@ export function standalone(): Plugin {
         this.error("Standalone timer still contains external assets");
       }
       this.emitFile({ type: "asset", fileName: "pomodoro.html", source: html });
+      // The web page can verify an on-demand download without precaching it.
+      const digest = createHash("sha256").update(html).digest("base64");
+      entry.source = entry.source.replace("<html ", `<html data-portable-integrity="sha256-${digest}" `);
     },
   };
 }

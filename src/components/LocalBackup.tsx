@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { createBackup, readBackup, type Backup } from "../backup";
+import { downloadFile } from "../download";
 import { formatTime, MODE_NAMES, type Session } from "../session";
 import { Button } from "./Button";
 import { OfflineStatus } from "./OfflineStatus";
@@ -14,11 +15,7 @@ interface Props {
 function download(session: Session) {
   const backup = createBackup(session);
   const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(blob);
-  link.download = `pomodoro-${backup.createdAt}.json`;
-  link.click();
-  window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  downloadFile(blob, `pomodoro-${backup.createdAt}.json`);
 }
 
 export function LocalBackup({ rounds, sessionForExport, snapshot, applyBackup }: Props) {
