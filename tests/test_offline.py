@@ -28,6 +28,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path.endswith("/"):
             path += "index.html"
+        if path == getattr(self.server, "html_fallback", None):
+            path = "/pomodoro/index.html"
         body = self.server.files.get(path)
         if body is None:
             self.send_error(404)
@@ -246,6 +248,82 @@ class OfflineTest(unittest.TestCase):
         self.page.reload()
         expect(self.page.get_by_role("status")).to_have_text("专注中")
 
+    def remove_cached_script(self):
+        script = self.page.evaluate("""async () => {
+            const name = (await caches.keys()).find(s => s.startsWith('pomodoro:' + location.href));
+            const cache = await caches.open(name);
+            const src = document.querySelector('script[src]').src;
+            return await cache.delete(src) ? new URL(src).pathname : null;
+        }""")
+        self.assertIsNotNone(script)
+        return script
+
+    def test_script_outage_after_eviction_preserves_running_timer_and_retries(self):
+        self.load()
+        self.page.get_by_role("button", name="开始", exact=True).click()
+        saved = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
+        for failure in ("404", "html"):
+            script = self.remove_cached_script()
+            original = self.site.files.pop(script)
+            if failure == "html":
+                self.site.html_fallback = script
+            self.page.reload(wait_until="networkidle")
+            expect(self.page.get_by_role("heading", name="番茄钟加载失败")).to_be_visible()
+            self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+            self.site.html_fallback = None
+            self.site.files[script] = original
+            self.page.get_by_role("link", name="重新加载").click()
+            expect(self.page.get_by_role("status")).to_have_text("专注中")
+            self.check_offline_status(True)
+        self.stop_site()
+        self.page.reload()
+        expect(self.page.get_by_role("status")).to_have_text("专注中")
+        self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+
+    def test_script_outage_on_first_visit_can_retry_without_a_worker(self):
+        script = next(name for name in self.site.files if "/assets/" in name and name.endswith(".js"))
+        original = self.site.files.pop(script)
+        self.page.goto(self.base)
+        expect(self.page.get_by_role("heading", name="番茄钟加载失败")).to_be_visible()
+        self.site.html_fallback = script
+        self.page.get_by_role("link", name="重新加载").click()
+        expect(self.page.get_by_role("heading", name="番茄钟加载失败")).to_be_visible()
+        self.site.html_fallback = None
+        self.site.files[script] = self.site.files["/pomodoro/index.html"]
+        self.page.reload()
+        expect(self.page.get_by_role("heading", name="番茄钟加载失败")).to_be_visible()
+        self.assertIsNone(self.page.evaluate("localStorage.getItem('pomodoro:v1')"))
+        self.site.files[script] = original
+        self.page.get_by_role("link", name="重新加载").click()
+        expect(self.page.get_by_role("timer")).to_have_text("25:00")
+
+    def publish_next_build(self, script=None):
+        files = self.site.files
+        index = "/pomodoro/index.html"
+        worker = "/pomodoro/sw.js"
+        header, body = files[worker].split(b"\n", 1)
+        if script:
+            renamed = "/pomodoro/assets/next-entry.js"
+            files[renamed] = files.pop(script)
+            old, new = (path.removeprefix("/pomodoro/").encode() for path in (script, renamed))
+            files[index] = files[index].replace(old, new)
+            header = header.replace(old, new)
+        files[index] = files[index].replace(b'</body>', b'<div id="next-build">Updated</div></body>')
+        digest = base64.b64encode(hashlib.sha256(files[index]).digest())
+        files[worker] = (header + b'\nbuild.version="next";\n'
+                         b'build.integrity["index.html"]="sha256-' + digest + b'";\n' + body)
+
+    def test_new_entry_can_upgrade_when_old_script_is_gone(self):
+        self.load()
+        self.page.get_by_role("slider", name="专注时长").press("Home")
+        self.publish_next_build(self.remove_cached_script())
+        self.page.reload()
+        expect(self.page.locator("#next-build")).to_have_text("Updated")
+        expect(self.page.get_by_role("timer")).to_have_text("01:00")
+        self.page.evaluate("navigator.serviceWorker.ready.then(r => r.update()).then(() => true)")
+        self.page.wait_for_function("navigator.serviceWorker.ready.then(r => !!r.waiting)")
+        self.check_offline_upgrade()
+
     def check_rejected_upgrade(self):
         path = "/pomodoro/sw.js"
         manifest, body = self.site.files[path].split(b"\n", 1)
@@ -278,22 +356,22 @@ class OfflineTest(unittest.TestCase):
     def test_successful_upgrade_waits_for_old_tab_and_retains_settings(self):
         self.load()
         self.page.get_by_role("slider", name="专注时长").press("Home")
-        worker = "/pomodoro/sw.js"
-        manifest, body = self.site.files[worker].split(b"\n", 1)
-        self.site.files["/pomodoro/index.html"] += b'<div id="next-build">Updated</div>'
-        digest = base64.b64encode(hashlib.sha256(self.site.files["/pomodoro/index.html"]).digest())
-        self.site.files[worker] = (manifest + b'\nbuild.version="next";\n' +
-                                   b'build.integrity["index.html"]="sha256-' + digest + b'";\n' + body)
+        self.publish_next_build()
         self.page.evaluate("navigator.serviceWorker.ready.then(r => r.update()).then(() => true)")
         self.page.wait_for_function("navigator.serviceWorker.ready.then(r => !!r.waiting)")
         expect(self.page.locator("#next-build")).to_have_count(0)
+        self.check_offline_upgrade()
+
+    def check_offline_upgrade(self):
         observer = self.context.new_page()
         observer.goto(self.origin + "/other/")
         self.assertFalse(observer.evaluate("!!navigator.serviceWorker.controller"))
         self.page.close()
         observer.wait_for_function("""async () => {
             const keys = (await caches.keys()).filter(s => s.startsWith('pomodoro:' + location.origin + '/pomodoro/:'));
-            return keys.length === 1 && keys[0].endsWith(':next');
+            const reg = await navigator.serviceWorker.getRegistration('/pomodoro/');
+            return keys.length === 1 && keys[0].endsWith(':next') &&
+                reg?.active?.state === 'activated' && !reg.installing && !reg.waiting;
         }""")
         self.stop_site()
         observer.goto(self.base)

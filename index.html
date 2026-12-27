@@ -4,9 +4,33 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>番茄钟 Pomodoro</title>
+  <script>
+    // This must work even when neither the entry module nor the worker can start.
+    window.addEventListener("error", (event) => {
+      if (!(event.target instanceof HTMLScriptElement || event instanceof ErrorEvent)) return;
+      const reveal = () => {
+        const fallback = document.getElementById("load-error");
+        if (fallback) {
+          fallback.hidden = false;
+          document.title = "加载失败 · 番茄钟";
+        }
+      };
+      if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", reveal, { once: true });
+      } else {
+        reveal();
+      }
+    }, true);
+  </script>
 </head>
 <body>
-  <div id="root"></div>
+  <div id="root">
+    <main id="load-error" hidden role="alert" class="max-w-[34rem] mx-auto px-6 py-section-md">
+      <h1 class="type-h3">番茄钟加载失败</h1>
+      <p class="mt-3">请检查网络后重试。已保存的计时和统计会在加载成功后恢复。</p>
+      <a class="inline-block mt-3 underline" href="">重新加载</a>
+    </main>
+  </div>
   <script type="module" src="/src/main.tsx"></script>
 </body>
 </html>
