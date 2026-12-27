@@ -17,7 +17,9 @@ async function install() {
   await cacheFonts(cache);
 }
 
-async function repairEntry(key, response, bytes) {
+let pendingEntry;
+
+async function saveEntry(key, response, bytes) {
   // The server may already host a different version. Verify the exact response
   // we displayed instead of requesting index.html a second time.
   const digest = await crypto.subtle.digest("SHA-256", bytes);
@@ -25,7 +27,16 @@ async function repairEntry(key, response, bytes) {
   if (integrity !== build.integrity["index.html"]) return;
   const cache = await caches.open(cacheName);
   await cache.put(key, response);
-  await cacheFonts(cache);
+  return cache;
+}
+
+function repairEntry(key, response, bytes) {
+  const write = saveEntry(key, response, bytes).catch(() => undefined);
+  pendingEntry = write;
+  return write.then((cache) => {
+    if (pendingEntry === write) pendingEntry = undefined;
+    if (cache) return cacheFonts(cache);
+  });
 }
 
 self.addEventListener("install", (event) => event.waitUntil(install()));
@@ -48,7 +59,7 @@ async function missingShell() {
 
 self.addEventListener("message", (event) => {
   if (event.data !== "pomodoro:check-offline" || !event.ports[0]) return;
-  event.waitUntil(missingShell().then((files) => !files.length, () => false)
+  event.waitUntil(Promise.resolve(pendingEntry).then(missingShell).then((files) => !files.length, () => false)
     .then((ready) => event.ports[0].postMessage(ready)));
 });
 
@@ -93,6 +104,7 @@ async function loadEntry(request) {
 }
 
 async function navigate(request, key) {
+  const previous = pendingEntry;
   const missing = await missingShell().catch(() => null);
   // A missing stylesheet still allows access to the timer and local backups.
   if (missing?.every((file) => file.endsWith(".css"))) {
@@ -105,6 +117,19 @@ async function navigate(request, key) {
     // After idle eviction WebKit can retain a cache that accepts writes but stays empty.
     if (missing.length === build.shell.length) await caches.delete(cacheName).catch(() => {});
     return { response, repair: repairEntry(key, response.clone(), bytes) };
+  }
+  // A second, now offline, navigation can arrive before the first one's
+  // verified write finishes. Never delay a healthy network response or wait
+  // for optional fonts, and keep the retry page available if storage hangs.
+  if (response.status === 503 && previous &&
+      missing?.every((file) => file === "index.html" || file.endsWith(".css"))) {
+    let timeout;
+    const cached = await Promise.race([
+      previous.then((cache) => cache?.match(key)).catch(() => undefined),
+      new Promise((resolve) => { timeout = setTimeout(resolve, 2500); }),
+    ]);
+    clearTimeout(timeout);
+    if (cached) return { response: cached };
   }
   return { response };
 }

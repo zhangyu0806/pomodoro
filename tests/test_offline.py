@@ -428,6 +428,35 @@ class OfflineTest(unittest.TestCase):
         expect(other.get_by_role("status")).to_have_text("专注已暂停")
         self.assertEqual(other.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
 
+    def test_offline_refresh_during_entry_write_keeps_the_recovered_timer(self):
+        # Hold only the entry write until the next navigation is already in flight.
+        worker = "/pomodoro/sw.js"
+        self.site.files[worker] = b"""
+            let release;
+            const write = Cache.prototype.put;
+            Cache.prototype.put = async function(key, response) {
+                if (key === absolute('index.html')) await new Promise(resolve => { release = resolve; });
+                return write.call(this, key, response);
+            };
+            self.addEventListener('fetch', event => {
+                if (event.request.mode === 'navigate' && release) setTimeout(release, 300);
+            });
+        """ + self.site.files[worker]
+        self.start_second_round()
+        self.page.clock.fast_forward(1000)
+        self.page.get_by_role("button", name="暂停").click()
+        saved = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
+        self.evict_entry()
+        other = self.context.new_page()
+        other.goto(self.base, timeout=5000)
+        expect(other.get_by_role("timer")).to_have_text("24:59")
+        self.assertFalse(other.evaluate("caches.match('index.html').then(r => !!r)"))
+        self.stop_site()
+        other.reload(timeout=5000)
+        expect(other.get_by_role("status")).to_have_text("专注已暂停")
+        expect(other.get_by_text("今日专注 1 轮 · 25 分钟", exact=True)).to_be_visible()
+        self.assertEqual(other.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+
     def test_stalled_home_after_entry_loss_can_retry(self):
         self.load()
         self.page.get_by_role("button", name="开始", exact=True).click()
