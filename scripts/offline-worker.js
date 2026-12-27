@@ -63,10 +63,12 @@ async function navigate(request, key) {
   // The network may already serve a newer release than this worker.
   const response = await fetch(request).catch(() => null);
   if (!response) return recoveryPage();
-  if (response.ok && missing?.length) {
+  if (response.ok && missing?.includes("index.html")) {
     // After idle eviction WebKit can retain a cache that accepts writes but stays empty.
     if (missing.length === build.shell.length) await caches.delete(cacheName).catch(() => {});
-    await install(missing).catch(() => {});
+    // Only repair the entry here. serve() repairs assets the returned document
+    // actually requests, so an obsolete script cannot hold up a valid upgrade.
+    await install(["index.html"]).catch(() => {});
   }
   return response;
 }

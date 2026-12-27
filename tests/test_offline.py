@@ -26,6 +26,8 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             return
         path = urlsplit(self.path).path
+        if hasattr(self.server, "requests"):
+            self.server.requests.append(path)
         if path.endswith("/"):
             path += "index.html"
         if path == getattr(self.server, "html_fallback", None):
@@ -56,6 +58,7 @@ class OfflineTest(unittest.TestCase):
 
     def setUp(self):
         self.site = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.site.requests = []
         self.site.files = {
             "/pomodoro/" + path.relative_to(DIST).as_posix(): path.read_bytes()
             for path in DIST.rglob("*") if path.is_file() and path.suffix in TYPES
@@ -306,8 +309,10 @@ class OfflineTest(unittest.TestCase):
             original = self.site.files.pop(script)
             if failure == "html":
                 self.site.html_fallback = script
+            self.site.requests.clear()
             self.page.reload(wait_until="networkidle")
             expect(self.page.get_by_role("heading", name="番茄钟加载失败")).to_be_visible()
+            self.assertEqual(self.site.requests.count(script), 1)
             self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
             self.site.html_fallback = None
             self.site.files[script] = original
@@ -355,10 +360,13 @@ class OfflineTest(unittest.TestCase):
     def test_new_entry_can_upgrade_when_old_script_is_gone(self):
         self.load()
         self.page.get_by_role("slider", name="专注时长").press("Home")
-        self.publish_next_build(self.remove_cached_script())
+        obsolete = self.remove_cached_script()
+        self.publish_next_build(obsolete)
+        self.site.requests.clear()
         self.page.reload()
         expect(self.page.locator("#next-build")).to_have_text("Updated")
         expect(self.page.get_by_role("timer")).to_have_text("01:00")
+        self.assertNotIn(obsolete, self.site.requests)
         self.page.evaluate("navigator.serviceWorker.ready.then(r => r.update()).then(() => true)")
         self.page.wait_for_function("navigator.serviceWorker.ready.then(r => !!r.waiting)")
         self.check_offline_upgrade()
