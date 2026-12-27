@@ -12,6 +12,37 @@ from playwright.sync_api import expect, sync_playwright
 
 
 class StandaloneTest(unittest.TestCase):
+    def test_disk_entry_offers_portable_timer_when_site_assets_cannot_load(self):
+        with TemporaryDirectory(prefix="pomo-") as directory, sync_playwright() as playwright:
+            engine = getattr(playwright, os.environ.get("POMODORO_BROWSER", "chromium"))
+            dist = Path(__file__).resolve().parents[1] / "dist"
+            root = Path(directory) / "离线 #2"
+            root.mkdir()
+            # Copy both HTML files without the web server's assets directory.
+            entry, portable = root / "index.html", root / "pomodoro.html"
+            entry.write_bytes((dist / entry.name).read_bytes())
+            portable.write_bytes((dist / portable.name).read_bytes())
+            with closing(engine.launch()) as browser:
+                page = browser.new_page()
+                page.goto(entry.as_uri())
+                page.get_by_role("link", name="打开单文件版").click(timeout=5000)
+                expect(page.get_by_role("timer")).to_have_text("25:00")
+                page.get_by_role("button", name="开始", exact=True).click()
+                expect(page.get_by_role("status")).to_have_text("专注中")
+
+                disabled = browser.new_page(java_script_enabled=False)
+                disabled.goto(portable.as_uri())
+                expect(disabled.locator("noscript")).to_be_visible()
+                self.assertIn("需要 JavaScript", disabled.locator("body").inner_text())
+
+                broken = root / "broken.html"
+                broken.write_bytes(portable.read_bytes().replace(
+                    b'<script type="module">', b'<script type="module">throw new Error();', 1,
+                ))
+                page.goto(broken.as_uri())
+                expect(page.get_by_text("请重新获取完整的单文件版", exact=False)).to_be_visible()
+                expect(page.get_by_role("link")).to_have_count(0)
+
     def test_refocus_after_reload_recovers_missed_changes_without_polling(self):
         with TemporaryDirectory(prefix="pomo-") as directory, sync_playwright() as playwright:
             root = Path(directory)

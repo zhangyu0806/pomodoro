@@ -11,6 +11,18 @@
       const reveal = () => {
         const fallback = document.getElementById("load-error");
         if (fallback) {
+          if (location.protocol === "file:") {
+            const message = fallback.querySelector("p");
+            const action = fallback.querySelector("a");
+            if (document.documentElement.hasAttribute("data-standalone")) {
+              message.textContent = "请重新获取完整的单文件版，再用浏览器打开。";
+              action.remove();
+            } else {
+              message.textContent = "这是网站入口。离线使用请打开同一文件夹里的 pomodoro.html。";
+              action.href = "./pomodoro.html";
+              action.textContent = "打开单文件版";
+            }
+          }
           fallback.hidden = false;
           document.title = "加载失败 · 番茄钟";
         }
@@ -24,6 +36,7 @@
   </script>
 </head>
 <body>
+  <noscript>番茄钟需要 JavaScript 才能计时。请在允许脚本运行的浏览器中打开。</noscript>
   <div id="root">
     <main id="load-error" hidden role="alert" class="max-w-[34rem] mx-auto px-6 py-section-md">
       <h1 class="type-h3">番茄钟加载失败</h1>
