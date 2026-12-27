@@ -22,6 +22,7 @@ function download(session: Session) {
 
 export function LocalBackup({ session, snapshot, applyBackup }: Props) {
   const picker = useRef<HTMLInputElement>(null);
+  const chooseButton = useRef<HTMLButtonElement>(null);
   const selection = useRef(0);
   const [open, setOpen] = useState(false);
   const [preview, setPreview] = useState<{ backup: Backup; before: string } | null>(null);
@@ -37,10 +38,15 @@ export function LocalBackup({ session, snapshot, applyBackup }: Props) {
     if (backup) setPreview({ backup, before: snapshot });
   }
 
+  function closePreview() {
+    setPreview(null);
+    chooseButton.current?.focus();
+  }
+
   function confirm() {
     if (!preview) return;
     const restored = applyBackup(preview.backup.session, preview.before);
-    setPreview(null);
+    closePreview();
     setMessage(restored ? "已恢复时长、进度和专注统计。" : "本机进度已变更或存储不可用，未恢复备份。");
   }
 
@@ -48,6 +54,12 @@ export function LocalBackup({ session, snapshot, applyBackup }: Props) {
   return (
     <details
       className="w-full compact:col-span-2 mt-r3 pt-r2 border-t border-[var(--color-border)] type-body-sm"
+      onKeyDown={(event) => {
+        if (preview && event.key === "Escape") {
+          event.preventDefault();
+          closePreview();
+        }
+      }}
       onToggle={(event) => {
         setOpen(event.currentTarget.open);
         if (!event.currentTarget.open) {
@@ -64,7 +76,7 @@ export function LocalBackup({ session, snapshot, applyBackup }: Props) {
       </p>
       <div className="flex flex-wrap gap-2 mt-3">
         <Button variant="ghost" onClick={() => download(session)}>导出备份</Button>
-        <Button variant="ghost" onClick={() => picker.current?.click()}>选择备份</Button>
+        <Button ref={chooseButton} variant="ghost" onClick={() => picker.current?.click()}>选择备份</Button>
         <input
           hidden ref={picker} type="file" accept=".json,application/json" aria-label="备份文件"
           onChange={(event) => {
@@ -86,7 +98,7 @@ export function LocalBackup({ session, snapshot, applyBackup }: Props) {
             </p>
             <p>恢复将替换本机的计时、时长和统计（当前累计 {session.timer.rounds} 轮）。需要保留原记录时，请先导出备份。</p>
             <div className="flex flex-wrap gap-2">
-              <Button variant="ghost" onClick={() => setPreview(null)}>取消</Button>
+              <Button variant="ghost" onClick={closePreview}>取消</Button>
               <Button variant="cta" onClick={confirm}>确认恢复</Button>
             </div>
           </div>

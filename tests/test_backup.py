@@ -151,6 +151,29 @@ class BackupTest(BrowserTest):
                 self.open_backup()
             expect(self.page.get_by_role("button", name="确认恢复")).to_have_count(0)
 
+    def test_keyboard_can_exit_restore_preview_without_losing_focus(self):
+        self.open_backup()
+        raw = self.download()
+        self.click("恢复默认时长")
+        choose = self.page.get_by_role("button", name="选择备份")
+        cancel = self.page.get_by_role("button", name="取消")
+        confirm = self.page.get_by_role("button", name="确认恢复")
+        choose.focus()
+        for action in ("escape", "cancel", "confirm"):
+            with self.page.expect_file_chooser() as info:
+                self.page.keyboard.press("Enter")
+            info.value.set_files({"name": "timer.json", "mimeType": "application/json", "buffer": raw})
+            expect(confirm).to_be_visible()
+            self.page.keyboard.press("Tab")
+            expect(cancel).to_be_focused()
+            if action == "confirm":
+                self.page.keyboard.press("Tab")
+                expect(confirm).to_be_focused()
+            self.page.keyboard.press("Escape" if action == "escape" else "Enter")
+            expect(confirm).to_have_count(0)
+            expect(choose).to_be_focused()
+            self.check("01:00" if action == "confirm" else "25:00", 0)
+
 
 if __name__ == "__main__":
     unittest.main()
