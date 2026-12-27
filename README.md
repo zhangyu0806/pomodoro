@@ -26,7 +26,7 @@ Vite 6 · React 19 · TypeScript · Tailwind CSS v4
 
 ```bash
 # 可选，安装本地字体，依赖见下方「字体」
-./scripts/setup-fonts.sh
+python scripts/fonts.py
 
 # 跑项目
 bun install
@@ -79,7 +79,7 @@ bun run preview  # 预览构建产物
 
 ```bash
 bun run build
-python -m pip install "playwright>=1.45"
+python -m pip install "playwright>=1.45" fonttools brotli
 python -m playwright install chromium firefox webkit
 python -m unittest discover -s tests -v
 POMODORO_BROWSER=firefox python -m unittest discover -s tests -v
@@ -88,15 +88,16 @@ POMODORO_BROWSER=webkit python -m unittest discover -s tests -v
 
 ## 字体
 
-字体二进制**不进仓库**（体积大，且 Satoshi 等有再分发授权限制）。`scripts/setup-fonts.sh` 自动从官方源下载英文字体，并对中文字体按 `src/` 里实际用到的字做 subset（每个中文字体压到几十 KB）。
-
-中文 subset 需要 `fonttools`：
+字体二进制**不进仓库**（体积大，且 Satoshi 等有再分发授权限制）。不安装字体也能构建和使用。需要本地字体时，在 Python 3 环境中运行以下命令。Windows 可用 `py` 代替 `python`。
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install fonttools brotli
+python -m pip install fonttools brotli
+python scripts/fonts.py
 ```
 
-使用中文子集字体时，修改中文文案后请重跑 `setup-fonts.sh`，将新增的字加入子集。
+脚本会联网下载字体，校验文件后写入 `public/fonts/`。它会复用已有的有效网页字体，并根据 `src/` 文案重新生成中文子集。修改中文文案后请重跑。单个来源失败时会保留原文件，继续处理其余字体，最后列出失败项并返回非零退出码。
+
+macOS 和 Linux 仍可运行 `./scripts/setup-fonts.sh`。如果已有原始字体，可离线运行 `python scripts/fonts.py subset 字体文件.ttf src 输出.woff2`。字体安装回归测试使用生成的测试字体，不访问外部站点。
 
 ## 设计语言
 
