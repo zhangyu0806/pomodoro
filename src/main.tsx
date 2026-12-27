@@ -9,7 +9,12 @@ createRoot(document.getElementById("root")!).render(
   </StrictMode>,
 );
 
-if (import.meta.env.PROD && "serviceWorker" in navigator) {
-  // Some private browsing modes disallow registration. The online app still works.
-  navigator.serviceWorker.register("./sw.js").catch(() => {});
+async function enableOffline() {
+  try {
+    await navigator.serviceWorker?.register("./sw.js");
+  } catch {
+    // Some browser policies block even reading serviceWorker. Keep the online timer usable.
+  }
 }
+
+if (import.meta.env.PROD) void enableOffline();

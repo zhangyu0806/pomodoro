@@ -1,5 +1,7 @@
 """Exercise the production worker against a disposable loopback site."""
 
+import base64
+import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
@@ -104,6 +106,18 @@ class OfflineTest(unittest.TestCase):
         self.page.reload()
         expect(self.page.get_by_role("status")).to_have_text("专注中")
 
+    def test_denied_worker_access_does_not_throw_on_startup(self):
+        errors = []
+        self.page.on("pageerror", lambda error: errors.append(str(error)))
+        self.page.add_init_script("""Object.defineProperty(navigator, 'serviceWorker', {
+            get() { throw new DOMException('worker blocked', 'SecurityError'); }
+        })""")
+        self.page.goto(self.base)
+        self.page.get_by_role("button", name="开始", exact=True).click()
+        self.page.reload()
+        expect(self.page.get_by_role("status")).to_have_text("专注中")
+        self.assertEqual(errors, [])
+
     def test_online_visit_repairs_evicted_assets(self):
         self.load()
         self.page.evaluate("""async () => {
@@ -118,11 +132,10 @@ class OfflineTest(unittest.TestCase):
         self.page.reload()
         expect(self.page.get_by_role("timer")).to_have_text("25:00")
 
-    def test_incomplete_upgrade_keeps_previous_offline_build(self):
-        self.load()
+    def check_rejected_upgrade(self):
         path = "/pomodoro/sw.js"
         manifest, body = self.site.files[path].split(b"\n", 1)
-        self.site.files[path] = manifest + b'\nbuild.version="bad";build.shell.push("missing.js");\n' + body
+        self.site.files[path] = manifest + b'\nbuild.version="bad";\n' + body
         self.page.evaluate("""async () => {
             const registration = await navigator.serviceWorker.ready;
             registration.addEventListener('updatefound', () => {
@@ -131,18 +144,32 @@ class OfflineTest(unittest.TestCase):
             });
             await registration.update();
         }""")
-        self.page.wait_for_function("window.upgrade === 'redundant'")
+        self.page.wait_for_function("['installed', 'redundant'].includes(window.upgrade)")
+        self.assertEqual(self.page.evaluate("window.upgrade"), "redundant")
         self.stop_site()
         self.page.reload()
         expect(self.page.get_by_role("timer")).to_have_text("25:00")
+
+    def test_incomplete_upgrade_keeps_previous_offline_build(self):
+        self.load()
+        del self.site.files[next(name for name in self.site.files if name.endswith(".css"))]
+        self.check_rejected_upgrade()
+
+    def test_html_fallback_for_script_cannot_replace_working_cache(self):
+        self.load()
+        script = next(name for name in self.site.files if "/assets/" in name and name.endswith(".js"))
+        self.site.files[script] = self.site.files["/pomodoro/index.html"]
+        self.check_rejected_upgrade()
 
     def test_successful_upgrade_waits_for_old_tab_and_retains_settings(self):
         self.load()
         self.page.get_by_role("slider", name="专注时长").press("Home")
         worker = "/pomodoro/sw.js"
         manifest, body = self.site.files[worker].split(b"\n", 1)
-        self.site.files[worker] = manifest + b'\nbuild.version="next";\n' + body
         self.site.files["/pomodoro/index.html"] += b'<div id="next-build">Updated</div>'
+        digest = base64.b64encode(hashlib.sha256(self.site.files["/pomodoro/index.html"]).digest())
+        self.site.files[worker] = (manifest + b'\nbuild.version="next";\n' +
+                                   b'build.integrity["index.html"]="sha256-' + digest + b'";\n' + body)
         self.page.evaluate("navigator.serviceWorker.ready.then(r => r.update()).then(() => true)")
         self.page.wait_for_function("navigator.serviceWorker.ready.then(r => !!r.waiting)")
         expect(self.page.locator("#next-build")).to_have_count(0)

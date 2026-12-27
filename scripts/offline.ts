@@ -13,15 +13,19 @@ export function offline(fonts: string[]): Plugin {
       const shell = Object.keys(bundle).filter((file) => file === "index.html" || /\.(js|css)$/.test(file));
       if (!shell.includes("index.html")) this.error("Missing offline entry page");
 
-      const hash = createHash("sha256").update(worker);
+      // HTTP 200 can still contain a host's fallback page or a different release.
+      const integrity: Record<string, string> = {};
       for (const file of shell) {
         const item = bundle[file];
-        hash.update(file).update(item.type === "chunk" ? item.code : item.source);
+        const content = item.type === "chunk" ? item.code : item.source;
+        integrity[file] = "sha256-" + createHash("sha256").update(content).digest("base64");
       }
       for (const file of fonts) {
-        hash.update(file).update(readFileSync(new URL(`../public/${file}`, import.meta.url)));
+        const content = readFileSync(new URL(`../public/${file}`, import.meta.url));
+        integrity[file] = "sha256-" + createHash("sha256").update(content).digest("base64");
       }
-      const manifest = { version: hash.digest("hex"), shell, fonts };
+      const version = createHash("sha256").update(worker).update(JSON.stringify(integrity)).digest("hex");
+      const manifest = { version, shell, fonts, integrity };
       this.emitFile({
         type: "asset",
         fileName: "sw.js",

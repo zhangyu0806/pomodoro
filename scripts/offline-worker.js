@@ -7,7 +7,7 @@ const assets = new Set([...build.shell, ...build.fonts].map(absolute));
 
 async function install() {
   const cache = await caches.open(cacheName);
-  const reload = (file) => new Request(absolute(file), { cache: "reload" });
+  const reload = (file) => new Request(absolute(file), { cache: "reload", integrity: build.integrity[file] });
   await cache.addAll(build.shell.map(reload));
   // A missing optional font should not make the timer unavailable offline.
   await Promise.allSettled(build.fonts.map((file) => cache.add(reload(file))));
