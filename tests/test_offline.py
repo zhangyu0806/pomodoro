@@ -1,10 +1,13 @@
 """Exercise the production worker against a disposable loopback site."""
 
 import base64
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
 from urllib.parse import urlsplit
@@ -105,6 +108,49 @@ class OfflineTest(unittest.TestCase):
         expect(other.get_by_role("status")).to_have_text("专注中")
         other.get_by_role("button", name="重置").click()
         expect(other.get_by_role("timer")).to_have_text("01:00")
+
+    def test_offline_browser_restart_credits_midnight_deadline_once(self):
+        profile = TemporaryDirectory(prefix="pomo-")
+        self.addCleanup(profile.cleanup)
+
+        def launch():
+            return closing(self.browser.browser_type.launch_persistent_context(
+                profile.name, headless=True, timezone_id="Asia/Taipei",
+            ))
+
+        # Start just before midnight on Jan 1. The one-minute round ends on Jan 2.
+        start = datetime(2026, 1, 1, 15, 59, 15, tzinfo=timezone.utc)
+        with launch() as browser:
+            page = browser.new_page()
+            page.set_default_timeout(5000)
+            page.clock.install(time=start)
+            page.clock.pause_at(start + timedelta(seconds=1))
+            page.goto(self.base)
+            page.wait_for_function("!!navigator.serviceWorker.controller")
+            page.get_by_role("button", name="切到暗色").click()
+            focus = page.get_by_role("slider", name="专注时长")
+            focus.press("Home")
+            page.get_by_role("button", name="开始", exact=True).click()
+            focus.press("ArrowRight")
+            expect(page.get_by_text("下轮专注 2 分钟", exact=True)).to_be_visible()
+
+        self.stop_site()
+        with launch() as browser:
+            page = browser.new_page()
+            page.set_default_timeout(5000)
+            # Reopen on Jan 3 with neither a running server nor the old browser process.
+            page.clock.install(time=start + timedelta(days=1, minutes=2))
+            page.goto(self.base)
+            expect(page.get_by_role("status")).to_have_text("专注已完成")
+            expect(page.locator("html")).to_have_attribute("data-theme", "dark")
+            expect(page.get_by_role("slider", name="专注时长")).to_have_value("2")
+            page.reload()
+            expect(page.get_by_text("今日专注 0 轮 · 0 分钟", exact=True)).to_be_visible()
+            expect(page.get_by_text("累计 1 轮", exact=True)).to_be_visible()
+            page.get_by_role("button", name="近 7 天").click()
+            expect(page.get_by_role("table")).to_have_accessible_name("近 7 天共 1 轮 · 1 分钟")
+            day = page.evaluate("JSON.parse(localStorage.getItem('pomodoro:v1')).timer.daily")
+            self.assertEqual(day, {"day": "2026-1-2", "rounds": 1, "minutes": 1})
 
     def test_unavailable_worker_does_not_block_online_timer(self):
         self.page.add_init_script("""Object.defineProperty(navigator, 'serviceWorker', {
