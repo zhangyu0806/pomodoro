@@ -6,9 +6,10 @@ const absolute = (path) => new URL(path, scope).href;
 const assets = new Set([...build.shell, ...build.fonts].map(absolute));
 const reload = (file) => new Request(absolute(file), { cache: "reload", integrity: build.integrity[file] });
 
-async function install() {
+async function install(files = build.shell) {
   const cache = await caches.open(cacheName);
-  await cache.addAll(build.shell.map(reload));
+  await cache.addAll(files.map(reload));
+  if (!files.includes("index.html")) return;
   // A missing optional font should not make the timer unavailable offline.
   await Promise.allSettled(build.fonts.map((file) => cache.add(reload(file))));
 }
@@ -25,29 +26,55 @@ async function activate() {
 // Let existing tabs finish using their own version before clearing its assets.
 self.addEventListener("activate", (event) => event.waitUntil(activate()));
 
-async function hasShell() {
+async function missingShell() {
   const cache = await caches.open(cacheName);
   const urls = new Set((await cache.keys()).map((request) => request.url));
-  return build.shell.every((file) => urls.has(absolute(file)));
+  return build.shell.filter((file) => !urls.has(absolute(file)));
 }
 
 self.addEventListener("message", (event) => {
   if (event.data !== "pomodoro:check-offline" || !event.ports[0]) return;
-  event.waitUntil(hasShell().catch(() => false).then((ready) => event.ports[0].postMessage(ready)));
+  event.waitUntil(missingShell().then((files) => !files.length, () => false)
+    .then((ready) => event.ports[0].postMessage(ready)));
 });
 
-async function serve(request, key) {
-  try {
-    const cached = await caches.match(key, { cacheName });
+function recoveryPage() {
+  // The browser may discard all cached files but retain the worker and local storage.
+  return new Response(`<!doctype html><html lang="zh-CN">
+    <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark"><title>需要联网恢复 · 番茄钟</title>
+    <style>main{max-width:34rem;margin:12vh auto;padding:0 1.5rem;font:1rem/1.6 system-ui}</style>
+    <main><h1>请联网重试</h1>
+      <p>番茄钟的离线文件不完整。联网后重新加载，即可恢复浏览器中已保存的计时和统计。</p>
+      <a href="./">重新加载</a>
+    </main></html>`, {
+    status: 503,
+    headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
+  });
+}
+
+async function navigate(request, key) {
+  const missing = await missingShell().catch(() => null);
+  // A missing stylesheet still allows access to the timer and local backups.
+  if (missing?.every((file) => file.endsWith(".css"))) {
+    const cached = await caches.match(key, { cacheName }).catch(() => undefined);
     if (cached) return cached;
-    if (request.mode === "navigate") {
-      await install();
-      const restored = await caches.match(key, { cacheName });
-      if (restored) return restored;
-    }
-  } catch {
-    // A local storage failure must not break an online visit.
   }
+  // The network may already serve a newer release than this worker.
+  const response = await fetch(request).catch(() => null);
+  if (!response) return recoveryPage();
+  if (response.ok && missing?.length) {
+    // After idle eviction WebKit can retain a cache that accepts writes but stays empty.
+    if (missing.length === build.shell.length) await caches.delete(cacheName).catch(() => {});
+    await install(missing).catch(() => {});
+  }
+  return response;
+}
+
+async function serve(request, key) {
+  if (request.mode === "navigate" && key === absolute("index.html")) return navigate(request, key);
+  const cached = await caches.match(key, { cacheName }).catch(() => undefined);
+  if (cached) return cached;
   // Repair an evicted script or style without delaying the cached entry page.
   const file = build.shell.find((path) => absolute(path) === key);
   if (file && request.mode !== "navigate") {

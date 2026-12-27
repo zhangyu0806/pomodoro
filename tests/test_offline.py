@@ -19,6 +19,9 @@ TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css",
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        if getattr(self.server, "disconnected", False):
+            self.close_connection = True
+            return
         path = urlsplit(self.path).path
         if path.endswith("/"):
             path += "index.html"
@@ -172,6 +175,30 @@ class OfflineTest(unittest.TestCase):
         self.page.get_by_role("button", name="开始", exact=True).click()
         expect(self.page.get_by_role("status")).to_have_text("专注中")
         self.check_offline_status(False)
+
+    def test_evicted_cache_offline_explains_recovery_then_resumes_saved_timer(self):
+        self.load()
+        self.page.get_by_role("button", name="开始", exact=True).click()
+        saved = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
+        for loss in ("script", "all"):
+            self.assertTrue(self.page.evaluate("""async loss => {
+                const name = (await caches.keys()).find(s => s.startsWith('pomodoro:' + location.href));
+                if (loss === 'all') return await caches.delete(name);
+                const cache = await caches.open(name);
+                return await cache.delete(document.querySelector('script[src]').src);
+            }""", loss))
+            self.site.disconnected = True
+            self.page.reload()
+            expect(self.page.get_by_role("heading")).to_have_text("请联网重试")
+            self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+            self.site.disconnected = False
+            self.page.get_by_role("link", name="重新加载").click()
+            expect(self.page.get_by_role("status")).to_have_text("专注中")
+            self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+            self.check_offline_status(True)
+        self.stop_site()
+        self.page.reload()
+        expect(self.page.get_by_role("status")).to_have_text("专注中")
 
     def check_rejected_upgrade(self):
         path = "/pomodoro/sw.js"
