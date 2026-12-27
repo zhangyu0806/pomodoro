@@ -9,6 +9,8 @@ from playwright.sync_api import expect, sync_playwright
 
 
 DIST = Path(__file__).resolve().parents[1] / "dist"
+# Isolate mocked assets from loopback services. Real service workers are tested separately.
+BASE = "http://pomodoro.test/"
 
 
 class TimerTest(unittest.TestCase):
@@ -26,12 +28,12 @@ class TimerTest(unittest.TestCase):
         self.page = context.new_page()
         self.page.set_default_timeout(3000)
         # Serve only the local build. No dev server or external requests.
-        context.route("**/*", lambda route: self.serve(route, "http://localhost/"))
+        context.route("**/*", lambda route: self.serve(route, BASE))
         start = datetime(2026, 1, 1, tzinfo=timezone.utc)
         self.clock = self.page.clock
         self.clock.install(time=start)
         self.clock.pause_at(start + timedelta(seconds=1))
-        self.page.goto("http://localhost/")
+        self.page.goto(BASE)
         self.page.get_by_role("slider").first.press("Home")
         self.check("01:00", 0)
 
@@ -59,7 +61,7 @@ class TimerTest(unittest.TestCase):
         expect(self.page.get_by_text(text, exact=True)).to_be_visible(timeout=1000)
 
     def test_subdirectory_loads_only_available_local_assets(self):
-        base = "http://localhost/pomodoro/"
+        base = BASE + "pomodoro/"
         requests, errors = [], []
         self.page.route("**/*", lambda route: self.serve(route, base))
         self.page.on("request", lambda request: requests.append(request.url))
@@ -121,7 +123,7 @@ class TimerTest(unittest.TestCase):
         self.click("开始")
         self.page.goto("about:blank")
         self.clock.fast_forward(180_000)
-        self.page.goto("http://localhost/")
+        self.page.goto(BASE)
         self.check("00:00", 1)
         self.check_today(0, 0)
         self.page.reload()
@@ -224,7 +226,7 @@ class TimerTest(unittest.TestCase):
 
     def test_theme_changes_sync_without_touching_the_shared_timer(self):
         other = self.page.context.new_page()
-        other.goto("http://localhost/")
+        other.goto(BASE)
         self.click("开始")
         self.clock.fast_forward(12_000)
         self.check("00:48", 0)
@@ -335,7 +337,7 @@ class TimerTest(unittest.TestCase):
         self.click("开始")
         self.clock.fast_forward(30_000)
         other = self.page.context.new_page()
-        other.goto("http://localhost/")
+        other.goto(BASE)
         local = self.page.get_by_role("spinbutton", name="短休分钟数")
         remote = other.get_by_role("spinbutton", name="短休分钟数")
         local.fill("9")
@@ -520,7 +522,7 @@ class TimerTest(unittest.TestCase):
         self.click("暂停")
         self.page.goto("about:blank")
         self.clock.fast_forward(120_000)
-        self.page.goto("http://localhost/")
+        self.page.goto(BASE)
         self.check("00:59", 0)
         expect(self.page.get_by_role("button", name="短休")).to_have_attribute("aria-pressed", "true")
         self.click("继续")
@@ -533,7 +535,7 @@ class TimerTest(unittest.TestCase):
         self.click("开始")
         self.page.goto("about:blank")
         self.clock.fast_forward(180_000)
-        self.page.goto("http://localhost/")
+        self.page.goto(BASE)
         self.check("00:00", 1)
         expect(self.page).to_have_title("专注已完成 · 番茄钟")
         self.page.reload()
@@ -545,7 +547,7 @@ class TimerTest(unittest.TestCase):
 
     def test_tabs_share_pause_and_completion(self):
         other = self.page.context.new_page()
-        other.goto("http://localhost/")
+        other.goto(BASE)
         self.click("开始")
         expect(other.get_by_role("button", name="暂停")).to_be_visible()
         self.clock.fast_forward(20_000)
@@ -577,7 +579,7 @@ class TimerTest(unittest.TestCase):
         self.click("开始")
         self.clock.fast_forward(20_000)
         other = self.page.context.new_page()
-        other.goto("http://localhost/")
+        other.goto(BASE)
         other.get_by_role("button", name="暂停").click()
         expect(self.page.get_by_role("button", name="暂停")).to_be_visible()
         self.clock.fast_forward(40_000)
@@ -625,7 +627,7 @@ class TimerTest(unittest.TestCase):
             });
             observer.observe(document, {childList: true, subtree: true});
         })()""")
-        self.page.goto("http://localhost/")
+        self.page.goto(BASE)
         self.check("00:00", 1)
         first = self.page.evaluate("window.firstTimer")
         self.assertEqual(first["rounds"], 1)
@@ -667,7 +669,7 @@ class TimerTest(unittest.TestCase):
             expect(self.page.get_by_role("note")).to_be_visible()
             if remote_change:
                 other = self.page.context.new_page()
-                other.goto("http://localhost/")
+                other.goto(BASE)
                 other.get_by_role("button", name="短休", exact=True).click()
                 expect(self.page.get_by_role("status")).to_have_text("短休")
             self.page.evaluate("""() => {

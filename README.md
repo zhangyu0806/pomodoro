@@ -13,6 +13,7 @@
 - 三种模式可各自设置 1–60 分钟，支持拖动滑块、直接输入和一键恢复默认时长
 - 今日完成的专注轮数、分钟数和累计轮数
 - 刷新或重新打开时恢复计时进度、模式、时长和轮数
+- 首次在线加载并缓存完成后，支持离线刷新和重新打开
 - 明暗主题一键切换，同站点标签页同步
 - warm preset：霞鹜文楷（中文）+ Satoshi（英文）
 
@@ -35,7 +36,13 @@ bun run preview  # 预览构建产物
 
 应用使用相对资源路径，构建后的 `dist/` 可放在站点根目录或子目录（例如 `/pomodoro/`）。没有本地字体时直接使用系统回退字体，不请求外部字体服务。补齐字体后请重启开发服务器或重新构建。
 
-## 计时回归测试
+## 离线使用
+
+通过 HTTPS 或本机 localhost 打开生产构建，浏览器支持并允许 Service Worker 时会缓存当前目录的入口、脚本、样式及已安装的字体。首次访问需要联网。直接双击 HTML 文件和开发服务器不提供离线缓存。
+
+离线时用同一浏览器打开原地址即可。版本更新会等当前页面全部关闭后再接管，下载不完整时保留旧版。浏览器清除缓存后需要联网再打开一次。计时和统计仍保存在本地存储中，清除站点数据会删除这些记录。
+
+## 计时与统计
 
 直接输入分钟数后按回车或移开焦点即可保存，按 Esc 取消。只接受 1 到 60 的整数，输入无效时移开焦点会恢复原值。
 
@@ -53,15 +60,17 @@ bun run preview  # 预览构建产物
 
 本地存储不可用时，页面会提示并继续计时。切回页面或下次操作时会重试保存，若其他标签页已更新，则优先同步其进度。提示消失前刷新或关闭页面可能丢失尚未保存的改动。
 
-构建后可用 Python Playwright 在 Chromium、Firefox 和 WebKit 中模拟时间，验证各浏览器中的计时、刷新恢复和多标签同步。不同浏览器各自保存进度。测试直接加载本地 `dist/`，无需启动开发服务器。
+## 回归测试
+
+构建后可用 Python Playwright 在 Chromium、Firefox 和 WebKit 中模拟时间，验证各浏览器中的计时、刷新恢复和多标签同步。不同浏览器各自保存进度。离线测试会启动临时回环站点，关闭站点后验证刷新、重开和升级。所有测试使用隔离的浏览器上下文，无需启动开发服务器。
 
 ```bash
 bun run build
 python -m pip install "playwright>=1.45"
 python -m playwright install chromium firefox webkit
-python tests/test_timer.py -v
-POMODORO_BROWSER=firefox python tests/test_timer.py -v
-POMODORO_BROWSER=webkit python tests/test_timer.py -v
+python -m unittest discover -s tests -v
+POMODORO_BROWSER=firefox python -m unittest discover -s tests -v
+POMODORO_BROWSER=webkit python -m unittest discover -s tests -v
 ```
 
 ## 字体

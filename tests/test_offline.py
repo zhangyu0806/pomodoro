@@ -1,0 +1,164 @@
+"""Exercise the production worker against a disposable loopback site."""
+
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
+from pathlib import Path
+from threading import Thread
+import unittest
+from urllib.parse import urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+
+DIST = Path(__file__).resolve().parents[1] / "dist"
+TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css",
+         ".js": "text/javascript", ".woff2": "font/woff2"}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        path = urlsplit(self.path).path
+        if path.endswith("/"):
+            path += "index.html"
+        body = self.server.files.get(path)
+        if body is None:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", TYPES[Path(path).suffix])
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+class OfflineTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.playwright = sync_playwright().start()
+        cls.addClassCleanup(cls.playwright.stop)
+        engine = os.environ.get("POMODORO_BROWSER", "chromium")
+        cls.browser = getattr(cls.playwright, engine).launch()
+        cls.addClassCleanup(cls.browser.close)
+
+    def setUp(self):
+        self.site = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.site.files = {
+            "/pomodoro/" + path.relative_to(DIST).as_posix(): path.read_bytes()
+            for path in DIST.rglob("*") if path.is_file() and path.suffix in TYPES
+        }
+        self.site.files["/other/index.html"] = b"Other app"
+        self.thread = Thread(target=self.site.serve_forever, args=(0.05,), daemon=True)
+        self.thread.start()
+        self.addCleanup(self.stop_site)
+        self.origin = f"http://127.0.0.1:{self.site.server_port}"
+        self.base = self.origin + "/pomodoro/"
+        self.context = self.browser.new_context()
+        self.addCleanup(self.context.close)
+        self.page = self.context.new_page()
+        self.page.set_default_timeout(5000)
+
+    def stop_site(self):
+        if self.thread.is_alive():
+            self.site.shutdown()
+            self.site.server_close()
+            self.thread.join()
+
+    def load(self):
+        self.page.goto(self.base)
+        expect(self.page.get_by_role("timer")).to_have_text("25:00")
+        self.page.wait_for_function("!!navigator.serviceWorker.controller")
+        self.assertEqual(self.page.evaluate("navigator.serviceWorker.controller.scriptURL"), self.base + "sw.js")
+
+    def test_offline_reopen_preserves_settings_and_pause(self):
+        self.page.goto(self.origin + "/other/")
+        self.page.evaluate("caches.open('pomodoro:' + location.origin + '/other/:test').then(() => true)")
+        self.load()
+        self.assertTrue(self.page.evaluate("caches.has('pomodoro:' + location.origin + '/other/:test')"))
+        self.page.get_by_role("slider", name="专注时长").press("Home")
+        self.page.get_by_role("button", name="开始", exact=True).click()
+        self.page.get_by_role("button", name="暂停").click()
+        saved = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
+        self.stop_site()
+        self.page.reload()
+        expect(self.page.get_by_role("status")).to_have_text("专注已暂停")
+        self.page.close()
+        other = self.context.new_page()
+        other.goto(self.base + "index.html?reopen=1")
+        expect(other.get_by_role("status")).to_have_text("专注已暂停")
+        self.assertEqual(other.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+        other.get_by_role("button", name="继续").click()
+        expect(other.get_by_role("status")).to_have_text("专注中")
+        other.get_by_role("button", name="重置").click()
+        expect(other.get_by_role("timer")).to_have_text("01:00")
+
+    def test_unavailable_worker_does_not_block_online_timer(self):
+        self.page.add_init_script("""Object.defineProperty(navigator, 'serviceWorker', {
+            value: {register: () => Promise.reject(new Error('registration disabled'))}
+        })""")
+        self.page.goto(self.base)
+        self.page.get_by_role("button", name="开始", exact=True).click()
+        self.page.reload()
+        expect(self.page.get_by_role("status")).to_have_text("专注中")
+
+    def test_online_visit_repairs_evicted_assets(self):
+        self.load()
+        self.page.evaluate("""async () => {
+            for (const key of await caches.keys()) {
+                if (key.startsWith('pomodoro:' + location.href)) await caches.delete(key);
+            }
+        }""")
+        self.assertEqual(self.page.evaluate("caches.keys()"), [])
+        self.page.reload()
+        expect(self.page.get_by_role("timer")).to_have_text("25:00")
+        self.stop_site()
+        self.page.reload()
+        expect(self.page.get_by_role("timer")).to_have_text("25:00")
+
+    def test_incomplete_upgrade_keeps_previous_offline_build(self):
+        self.load()
+        path = "/pomodoro/sw.js"
+        manifest, body = self.site.files[path].split(b"\n", 1)
+        self.site.files[path] = manifest + b'\nbuild.version="bad";build.shell.push("missing.js");\n' + body
+        self.page.evaluate("""async () => {
+            const registration = await navigator.serviceWorker.ready;
+            registration.addEventListener('updatefound', () => {
+                const pending = registration.installing;
+                pending.addEventListener('statechange', () => { window.upgrade = pending.state; });
+            });
+            await registration.update();
+        }""")
+        self.page.wait_for_function("window.upgrade === 'redundant'")
+        self.stop_site()
+        self.page.reload()
+        expect(self.page.get_by_role("timer")).to_have_text("25:00")
+
+    def test_successful_upgrade_waits_for_old_tab_and_retains_settings(self):
+        self.load()
+        self.page.get_by_role("slider", name="专注时长").press("Home")
+        worker = "/pomodoro/sw.js"
+        manifest, body = self.site.files[worker].split(b"\n", 1)
+        self.site.files[worker] = manifest + b'\nbuild.version="next";\n' + body
+        self.site.files["/pomodoro/index.html"] += b'<div id="next-build">Updated</div>'
+        self.page.evaluate("navigator.serviceWorker.ready.then(r => r.update()).then(() => true)")
+        self.page.wait_for_function("navigator.serviceWorker.ready.then(r => !!r.waiting)")
+        expect(self.page.locator("#next-build")).to_have_count(0)
+        observer = self.context.new_page()
+        observer.goto(self.origin + "/other/")
+        self.assertFalse(observer.evaluate("!!navigator.serviceWorker.controller"))
+        self.page.close()
+        observer.wait_for_function("""async () => {
+            const keys = (await caches.keys()).filter(s => s.startsWith('pomodoro:' + location.origin + '/pomodoro/:'));
+            return keys.length === 1 && keys[0].endsWith(':next');
+        }""")
+        self.stop_site()
+        observer.goto(self.base)
+        expect(observer.locator("#next-build")).to_have_text("Updated")
+        expect(observer.get_by_role("timer")).to_have_text("01:00")
+
+
+if __name__ == "__main__":
+    unittest.main()

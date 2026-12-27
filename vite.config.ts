@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+import { offline } from "./scripts/offline";
 
 // The optional webfonts are installed locally by scripts/setup-fonts.sh.
 const fonts = [
@@ -37,5 +38,6 @@ export default defineConfig({
         return [{ tag: "style", children: css, injectTo: "head" }];
       },
     },
+    offline(fonts.map(([, , file]) => `fonts/${file}`)),
   ],
 });
