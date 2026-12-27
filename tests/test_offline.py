@@ -75,6 +75,12 @@ class OfflineTest(unittest.TestCase):
         self.page.wait_for_function("!!navigator.serviceWorker.controller")
         self.assertEqual(self.page.evaluate("navigator.serviceWorker.controller.scriptURL"), self.base + "sw.js")
 
+    def check_offline_status(self, ready):
+        self.page.locator("summary").click()
+        text = "离线缓存已就绪" if ready else "离线缓存尚未就绪"
+        expect(self.page.get_by_text(text, exact=False)).to_be_visible()
+        self.page.locator("summary").click()
+
     def test_offline_reopen_preserves_settings_and_pause(self):
         self.page.goto(self.origin + "/other/")
         self.page.evaluate("caches.open('pomodoro:' + location.origin + '/other/:test').then(() => true)")
@@ -99,9 +105,12 @@ class OfflineTest(unittest.TestCase):
 
     def test_unavailable_worker_does_not_block_online_timer(self):
         self.page.add_init_script("""Object.defineProperty(navigator, 'serviceWorker', {
-            value: {register: () => Promise.reject(new Error('registration disabled'))}
+            value: Object.assign(new EventTarget(), {
+                register: () => Promise.reject(new Error('registration disabled'))
+            })
         })""")
         self.page.goto(self.base)
+        self.check_offline_status(False)
         self.page.get_by_role("button", name="开始", exact=True).click()
         self.page.reload()
         expect(self.page.get_by_role("status")).to_have_text("专注中")
@@ -113,6 +122,7 @@ class OfflineTest(unittest.TestCase):
             get() { throw new DOMException('worker blocked', 'SecurityError'); }
         })""")
         self.page.goto(self.base)
+        self.check_offline_status(False)
         self.page.get_by_role("button", name="开始", exact=True).click()
         self.page.reload()
         expect(self.page.get_by_role("status")).to_have_text("专注中")
@@ -131,6 +141,37 @@ class OfflineTest(unittest.TestCase):
         self.stop_site()
         self.page.reload()
         expect(self.page.get_by_role("timer")).to_have_text("25:00")
+
+    def test_online_visit_repairs_a_missing_script_even_when_index_survives(self):
+        self.load()
+        self.check_offline_status(True)
+        self.page.get_by_role("slider", name="专注时长").press("Home")
+        self.assertTrue(self.page.evaluate("""async () => {
+            const name = (await caches.keys()).find(s => s.startsWith('pomodoro:' + location.href));
+            const cache = await caches.open(name);
+            return await cache.delete(document.querySelector('script[src]').src);
+        }"""))
+        self.check_offline_status(False)
+        self.page.reload()
+        expect(self.page.get_by_role("timer")).to_have_text("01:00")
+        self.check_offline_status(True)
+        self.stop_site()
+        self.page.reload()
+        expect(self.page.get_by_role("timer")).to_have_text("01:00")
+        self.check_offline_status(True)
+
+    def test_offline_missing_style_still_allows_access_to_timer_and_backup(self):
+        self.load()
+        self.assertTrue(self.page.evaluate("""async () => {
+            const name = (await caches.keys()).find(s => s.startsWith('pomodoro:' + location.href));
+            const cache = await caches.open(name);
+            return await cache.delete(document.querySelector('link[rel=stylesheet]').href);
+        }"""))
+        self.stop_site()
+        self.page.reload()
+        self.page.get_by_role("button", name="开始", exact=True).click()
+        expect(self.page.get_by_role("status")).to_have_text("专注中")
+        self.check_offline_status(False)
 
     def check_rejected_upgrade(self):
         path = "/pomodoro/sw.js"

@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { createBackup, readBackup, type Backup } from "../backup";
 import { formatTime, MODE_NAMES, type Session } from "../session";
 import { Button } from "./Button";
+import { OfflineStatus } from "./OfflineStatus";
 
 interface Props {
   session: Session;
@@ -22,6 +23,7 @@ function download(session: Session) {
 export function LocalBackup({ session, snapshot, applyBackup }: Props) {
   const picker = useRef<HTMLInputElement>(null);
   const selection = useRef(0);
+  const [open, setOpen] = useState(false);
   const [preview, setPreview] = useState<{ backup: Backup; before: string } | null>(null);
   const [message, setMessage] = useState("");
 
@@ -47,6 +49,7 @@ export function LocalBackup({ session, snapshot, applyBackup }: Props) {
     <details
       className="w-full compact:col-span-2 mt-r3 pt-r2 border-t border-[var(--color-border)] type-body-sm"
       onToggle={(event) => {
+        setOpen(event.currentTarget.open);
         if (!event.currentTarget.open) {
           selection.current++;
           setPreview(null);
@@ -55,6 +58,7 @@ export function LocalBackup({ session, snapshot, applyBackup }: Props) {
       }}
     >
       <summary className="cursor-pointer py-1">本地备份与恢复</summary>
+      {open && <OfflineStatus />}
       <p className="mt-2 text-[var(--color-text-muted)]">
         文件保存在本机。导出时会保存剩余时间，原计时继续，恢复后保持暂停。
       </p>
