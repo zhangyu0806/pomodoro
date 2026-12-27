@@ -10,6 +10,7 @@ import { formatTime, MODES, MODE_NAMES } from "./session";
 export default function App() {
   const { toggleTheme, theme } = usePreset();
   const primaryAction = useRef<HTMLButtonElement>(null);
+  const timerDisplay = useRef<HTMLSpanElement>(null);
   const focusDuration = useRef<HTMLInputElement>(null);
   const {
     mode, rounds, running, paused, durations, switchMode, toggleTimer, setDuration, remaining, progress,
@@ -23,6 +24,22 @@ export default function App() {
     : running ? `${name}中` : paused ? `${name}已暂停` : name;
   const action = running ? "暂停" : paused ? "继续" : finished ? `开始${MODE_NAMES[nextMode]}` : "开始";
   const title = finished ? status : `${time} ${status}`;
+
+  function handleTimer(replay = false) {
+    if (finished && !replay) startNext();
+    else toggleTimer();
+    if (replay) primaryAction.current?.focus();
+
+    // After editing a duration the button can be visible above the settings
+    // while the countdown is offscreen. Only scroll on an explicit local start.
+    const display = timerDisplay.current;
+    if (!running && display) {
+      const bounds = display.getBoundingClientRect();
+      if (bounds.top < 0 || bounds.bottom > window.innerHeight) {
+        display.scrollIntoView({ block: "center" });
+      }
+    }
+  }
 
   useLayoutEffect(() => {
     document.title = `${title} · 番茄钟`;
@@ -64,7 +81,7 @@ export default function App() {
           }}
         >
           <div className="grid content-center place-items-center size-56 compact:size-42 rounded-[var(--radius-full)] bg-[var(--color-surface)]">
-            <span role="timer" aria-label={`${name}剩余时间`} aria-live="off" className="type-display tabular-nums">
+            <span ref={timerDisplay} role="timer" aria-label={`${name}剩余时间`} aria-live="off" className="type-display tabular-nums">
               {time}
             </span>
             <span role="status" aria-live="polite" aria-atomic="true" className="type-label text-[var(--color-text-muted)] mt-1">
@@ -74,14 +91,11 @@ export default function App() {
         </div>
 
         <div className="flex flex-wrap justify-center gap-3 mb-4 compact:mb-0">
-          <Button ref={primaryAction} variant="cta" onClick={finished ? startNext : toggleTimer}>
+          <Button ref={primaryAction} variant="cta" onClick={() => handleTimer()}>
             {action}
           </Button>
           {finished && (
-            <Button variant="ghost" onClick={() => {
-              toggleTimer();
-              primaryAction.current?.focus();
-            }}>
+            <Button variant="ghost" onClick={() => handleTimer(true)}>
               重来
             </Button>
           )}
