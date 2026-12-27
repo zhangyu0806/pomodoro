@@ -1,6 +1,7 @@
-"""Build the app, then run python tests/test_timer.py with Playwright Chromium."""
+"""Build the app, then run with Playwright. POMODORO_BROWSER defaults to chromium."""
 
 from datetime import datetime, timedelta, timezone
+import os
 from pathlib import Path
 import unittest
 
@@ -15,7 +16,8 @@ class TimerTest(unittest.TestCase):
     def setUpClass(cls):
         cls.playwright = sync_playwright().start()
         cls.addClassCleanup(cls.playwright.stop)
-        cls.browser = cls.playwright.chromium.launch()
+        engine = os.environ.get("POMODORO_BROWSER", "chromium")
+        cls.browser = getattr(cls.playwright, engine).launch()
         cls.addClassCleanup(cls.browser.close)
 
     def setUp(self):
@@ -199,6 +201,9 @@ class TimerTest(unittest.TestCase):
         self.check("00:00", 1)
         expect(self.page.get_by_role("button", name="开始短休")).to_be_in_viewport(ratio=1)
         self.assertEqual(self.page.evaluate("document.documentElement.scrollWidth"), 320)
+        for field in self.page.get_by_role("spinbutton").all():
+            box = field.bounding_box()
+            self.assertLessEqual(box["x"] + box["width"], 320)
 
     def test_landscape_rotation_keeps_timer_and_actions_together(self):
         self.click("开始")
@@ -607,6 +612,26 @@ class TimerTest(unittest.TestCase):
         self.click("开始")
         self.clock.fast_forward(2_000)
         self.check("24:58", 0)
+
+    def test_reopened_completion_is_saved_at_first_render(self):
+        self.click("开始")
+        self.page.goto("about:blank")
+        self.clock.fast_forward(65_000)
+        self.page.add_init_script("""(() => {
+            const observer = new MutationObserver(() => {
+                if (!document.querySelector('[role="timer"]')) return;
+                observer.disconnect();
+                window.firstTimer = JSON.parse(localStorage.getItem('pomodoro:v1')).timer;
+            });
+            observer.observe(document, {childList: true, subtree: true});
+        })()""")
+        self.page.goto("http://localhost/")
+        self.check("00:00", 1)
+        first = self.page.evaluate("window.firstTimer")
+        self.assertEqual(first["rounds"], 1)
+        self.assertIsNone(first["deadline"])
+        self.page.reload()
+        self.check_today(1, 1)
 
     def test_temporary_read_failure_keeps_progress_and_retries_after_resume(self):
         self.click("开始")

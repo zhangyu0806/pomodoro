@@ -114,7 +114,7 @@ export default function App() {
           )}
         </div>
 
-        <div className="w-full compact:col-span-2 grid gap-4">
+        <div className="w-full compact:col-span-2 grid grid-cols-1 gap-4">
           {(Object.keys(MODES) as Mode[]).map((m) => (
             <div key={m} className="flex items-center gap-3">
               <label htmlFor={`duration-${m}`} className="type-body-sm w-10">{MODES[m]}</label>

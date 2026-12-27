@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { readStorage, writeStorage } from "../storage";
 
 const KEY = "pomodoro:v1";
@@ -147,7 +147,8 @@ export function useTimer() {
   const snapshot = JSON.stringify({
     durations, timer: { ...timer, remainingMs: running ? durationMs : remainingMs },
   });
-  useEffect(() => {
+  // A reload immediately after the UI changes must see the same saved state.
+  useLayoutEffect(() => {
     pending.current = snapshot;
     sync();
   }, [snapshot, sync]);

@@ -53,13 +53,15 @@ bun run preview  # 预览构建产物
 
 本地存储不可用时，页面会提示并继续计时。切回页面或下次操作时会重试保存，若其他标签页已更新，则优先同步其进度。提示消失前刷新或关闭页面可能丢失尚未保存的改动。
 
-构建后可用 Python Playwright 在 Chromium 中模拟时间。测试直接加载本地 `dist/`，无需启动开发服务器。
+构建后可用 Python Playwright 在 Chromium、Firefox 和 WebKit 中模拟时间，验证各浏览器中的计时、刷新恢复和多标签同步。不同浏览器各自保存进度。测试直接加载本地 `dist/`，无需启动开发服务器。
 
 ```bash
 bun run build
 python -m pip install "playwright>=1.45"
-python -m playwright install chromium
+python -m playwright install chromium firefox webkit
 python tests/test_timer.py -v
+POMODORO_BROWSER=firefox python tests/test_timer.py -v
+POMODORO_BROWSER=webkit python tests/test_timer.py -v
 ```
 
 ## 字体
