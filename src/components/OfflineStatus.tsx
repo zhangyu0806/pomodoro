@@ -4,7 +4,7 @@ export function OfflineStatus() {
   if (document.documentElement.hasAttribute("data-standalone")) {
     return (
       <p className="mt-2 text-[var(--color-text-muted)]">
-        单文件版可直接离线使用。移动文件或更换浏览器前，请先导出备份。
+        单文件版可直接离线使用。同一浏览器打开的副本可能共用记录。移动文件或更换浏览器前，请先导出备份。
       </p>
     );
   }

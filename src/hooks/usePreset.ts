@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { readStorage, writeStorage } from "../storage";
 
 export const PRESETS = ["editorial", "brutalist", "warm", "dark"] as const;
@@ -17,21 +17,34 @@ function usePreference<T extends string>(key: string, fallback: T, allowed: read
     return value && allowed.includes(value) ? value : fallback;
   }, [key, fallback, allowed]);
   const [value, setValue] = useState(() => read() ?? fallback);
+  const stored = useRef(value);
 
   useEffect(() => {
-    const sync = (event: StorageEvent) => {
-      if (event.key !== key && event.key !== null) return;
+    const sync = () => {
       const next = read();
-      if (next !== undefined) setValue(next);
+      // A failed write should not undo the user's in-memory choice on focus.
+      if (next === undefined || next === stored.current) return;
+      stored.current = next;
+      setValue(next);
     };
-    window.addEventListener("storage", sync);
-    return () => window.removeEventListener("storage", sync);
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === key || event.key === null) sync();
+    };
+    window.addEventListener("storage", onStorage);
+    window.addEventListener("focus", sync);
+    document.addEventListener("visibilitychange", sync);
+    sync();
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener("focus", sync);
+      document.removeEventListener("visibilitychange", sync);
+    };
   }, [key, read]);
 
   // Only explicit changes should write back to other tabs.
   const save = useCallback((next: T) => {
     setValue(next);
-    writeStorage(key, next);
+    if (writeStorage(key, next)) stored.current = next;
   }, [key]);
   return [value, save] as const;
 }

@@ -351,6 +351,17 @@ class TimerTest(BrowserTest):
         self.clock.fast_forward(48_000)
         self.check("00:00", 1)
 
+    def test_refocus_does_not_revert_a_theme_when_writes_are_blocked(self):
+        self.page.evaluate("""() => {
+            Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError'); };
+        }""")
+        self.click("切到暗色")
+        self.page.evaluate("""() => {
+            window.dispatchEvent(new Event('focus'));
+            document.dispatchEvent(new Event('visibilitychange'));
+        }""")
+        expect(self.page.locator("html")).to_have_attribute("data-theme", "dark")
+
     def test_delayed_tick_and_visibility_restore(self):
         self.click("开始")
         self.clock.fast_forward(45_000)  # Background throttling: just one timer callback.

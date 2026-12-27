@@ -200,12 +200,14 @@ export function useTimer() {
     refresh("subscribe");
     document.addEventListener("visibilitychange", refresh);
     window.addEventListener("pageshow", refresh);
+    window.addEventListener("focus", refresh);
     window.addEventListener("pagehide", onPageHide);
     return () => {
       window.clearTimeout(timeout);
       window.removeEventListener("storage", onStorage);
       document.removeEventListener("visibilitychange", refresh);
       window.removeEventListener("pageshow", refresh);
+      window.removeEventListener("focus", refresh);
       window.removeEventListener("pagehide", onPageHide);
     };
   }, [deadline, readClock, sync]);

@@ -12,6 +12,35 @@ from playwright.sync_api import expect, sync_playwright
 
 
 class StandaloneTest(unittest.TestCase):
+    def test_refocus_after_reload_recovers_missed_changes_without_polling(self):
+        with TemporaryDirectory(prefix="pomo-") as directory, sync_playwright() as playwright:
+            root = Path(directory)
+            target = root / "番茄钟.html"
+            target.write_bytes((Path(__file__).resolve().parents[1] / "dist" / "pomodoro.html").read_bytes())
+            engine = getattr(playwright, os.environ.get("POMODORO_BROWSER", "chromium"))
+            with closing(engine.launch_persistent_context(root / "profile", headless=True)) as context:
+                first, second = context.new_page(), context.new_page()
+                # WebKit can stop delivering file: storage events after both tabs reload.
+                second.add_init_script("""window.addEventListener('storage',
+                    e => e.stopImmediatePropagation(), true)""")
+                first.goto(target.as_uri())
+                first.get_by_role("button", name="开始", exact=True).click()
+                first.get_by_role("button", name="暂停").click()
+                second.goto(target.as_uri())
+                first.reload()
+                second.reload()
+                expect(second.get_by_role("status")).to_have_text("专注已暂停")
+                first.get_by_role("button", name="继续").click()
+                first.get_by_role("button", name="切到暗色").click()
+                second.evaluate("window.dispatchEvent(new Event('focus'))")
+                expect(second.get_by_role("status")).to_have_text("专注中")
+                expect(second.locator("html")).to_have_attribute("data-theme", "dark")
+                first.get_by_role("button", name="重置").click()
+                second.evaluate("window.dispatchEvent(new Event('focus'))")
+                expect(second.get_by_role("status")).to_have_text("专注")
+                expect(second.get_by_role("timer")).to_have_text("25:00")
+                expect(second.get_by_text("累计 0 轮", exact=True)).to_be_visible()
+
     def test_open_from_disk_restart_and_recover_without_network(self):
         with TemporaryDirectory(prefix="pomo-") as directory, sync_playwright() as playwright:
             browser = getattr(playwright, os.environ.get("POMODORO_BROWSER", "chromium"))
