@@ -1,5 +1,5 @@
 import { restoreTotals } from "./history";
-import { advance, MODES, validMinutes, validTimer, type Session } from "./session";
+import { advance, isPaused, MODES, validMinutes, validTimer, type Session } from "./session";
 
 const FORMAT = "pomodoro-backup-v1";
 export type Backup = { format: typeof FORMAT; createdAt: number; session: Session };
@@ -15,7 +15,7 @@ export function createBackup({ durations, timer }: Session, createdAt = Date.now
       durations: { focus, short, long },
       timer: {
         mode, durationMs, remainingMs, deadline: null,
-        paused: remainingMs > 0 && (current.deadline !== null || current.paused === true || remainingMs < durationMs),
+        paused: current.deadline !== null || isPaused(current),
         ...restoreTotals(current),
       },
     },

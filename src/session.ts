@@ -28,8 +28,14 @@ export function start(timer: Timer, now: number): Timer {
   return { ...timer, deadline: now + timer.remainingMs, paused: false };
 }
 
+export function isPaused(timer: Timer): boolean {
+  // Older versions may only record the remaining time. Ignore malformed flags.
+  return timer.deadline === null && timer.remainingMs > 0 &&
+    (timer.paused === true || timer.remainingMs < timer.durationMs);
+}
+
 export function configure(timer: Timer, durations: Session["durations"]): Session {
-  const idle = timer.deadline === null && !timer.paused && timer.remainingMs === timer.durationMs;
+  const idle = timer.deadline === null && timer.remainingMs > 0 && !isPaused(timer);
   return {
     durations,
     timer: idle ? freshTimer(timer.mode, durations[timer.mode], timer) : timer,
@@ -74,7 +80,7 @@ export function restore(raw: string | null): Session {
     if (!validTimer(timer, now)) {
       return { durations, timer: freshTimer("focus", durations.focus, totals) };
     }
-    return configure(advance({ ...timer, ...totals }, now), durations);
+    return configure(advance({ ...timer, ...totals, paused: isPaused(timer) }, now), durations);
   } catch {
     return initial;
   }

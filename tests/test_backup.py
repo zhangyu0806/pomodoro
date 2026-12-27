@@ -81,6 +81,29 @@ class BackupTest(BrowserTest):
             expect(self.page.get_by_role("button", name="确认恢复")).to_have_count(0)
         self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), before)
 
+    def test_invalid_local_pause_flag_does_not_make_unreadable_backups(self):
+        self.click("开始")
+        self.clock.fast_forward(60_000)
+        self.click("重置")
+        for remaining, display, paused in ((60_000, "22:00", False), (31_250, "00:32", True)):
+            self.page.evaluate("""left => {
+                const save = JSON.parse(localStorage.getItem('pomodoro:v1'));
+                save.durations.focus = 22;
+                Object.assign(save.timer, { durationMs: 60000, remainingMs: left, paused: "false" });
+                localStorage.setItem('pomodoro:v1', JSON.stringify(save));
+            }""", remaining)
+            self.page.reload()
+            self.check(display, 1)
+            self.check_today(1, 1)
+            self.open_backup()
+            raw = self.download()
+            self.assertIs(json.loads(raw)["session"]["timer"]["paused"], paused)
+            self.click("恢复默认时长")
+            self.select(raw)
+            self.click("确认恢复")
+            self.check(display, 1)
+            expect(self.page.get_by_role("slider", name="专注时长")).to_have_value("22")
+
     def test_stale_preview_or_failed_write_cannot_override_newer_progress(self):
         self.open_backup()
         raw = self.download()

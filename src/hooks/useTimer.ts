@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { recentDays } from "../history";
 import { readStorage, writeStorage } from "../storage";
 import {
-  DEFAULTS, MODES, advance, configure, freshTimer, restore, start, validMinutes,
+  DEFAULTS, MODES, advance, configure, freshTimer, isPaused, restore, start, validMinutes,
   type Mode, type Session,
 } from "../session";
 
@@ -19,7 +19,7 @@ export function useTimer() {
   const { mode, deadline, remainingMs, durationMs, rounds, daily, history } = timer;
   const week = useMemo(() => recentDays(today, { rounds, daily, history }), [today, rounds, daily, history]);
   const running = deadline !== null;
-  const paused = !running && remainingMs > 0 && (timer.paused === true || remainingMs < durationMs);
+  const paused = isPaused(timer);
   const nextMode: Mode = mode !== "focus" ? "focus"
     : rounds % LONG_BREAK_INTERVAL === 0 ? "long" : "short";
 
