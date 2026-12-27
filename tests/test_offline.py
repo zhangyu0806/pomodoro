@@ -3,10 +3,12 @@
 import base64
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+import errno
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
+import random
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 import unittest
@@ -59,6 +61,23 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+class LoopbackSite(ThreadingHTTPServer):
+    allow_reuse_address = False
+
+
+def loopback_site():
+    # Port 0 can select browser-blocked ports (e.g. 1719 and 1720 on Windows).
+    # Bind directly in the dynamic range so another process cannot take the
+    # port between selection and startup.
+    for port in random.sample(range(49152, 65536), 20):
+        try:
+            return LoopbackSite(("127.0.0.1", port), Handler)
+        except OSError as error:
+            if error.errno not in (errno.EADDRINUSE, errno.EACCES):
+                raise
+    raise OSError("Could not bind a loopback port for the offline tests")
+
+
 class OfflineTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -69,7 +88,7 @@ class OfflineTest(unittest.TestCase):
         cls.addClassCleanup(cls.browser.close)
 
     def setUp(self):
-        self.site = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.site = loopback_site()
         self.site.requests = []
         self.site.files = {
             "/pomodoro/" + path.relative_to(DIST).as_posix(): path.read_bytes()
