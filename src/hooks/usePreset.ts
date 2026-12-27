@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { readStorage, writeStorage } from "../storage";
 
 export const PRESETS = ["editorial", "brutalist", "warm", "dark"] as const;
@@ -40,7 +40,7 @@ export function usePreset() {
   const [preset, setPreset] = usePreference(PRESET_KEY, "warm", PRESETS);
   const [theme, setTheme] = usePreference(THEME_KEY, "light", THEMES);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const root = document.documentElement;
     root.setAttribute("data-preset", preset);
     root.setAttribute("data-theme", theme);

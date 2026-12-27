@@ -726,6 +726,7 @@ class TimerTest(BrowserTest):
         self.check("24:58", 0)
 
     def test_reopened_completion_is_saved_at_first_render(self):
+        self.click("切到暗色")
         self.click("开始")
         self.page.goto("about:blank")
         self.clock.fast_forward(65_000)
@@ -734,6 +735,7 @@ class TimerTest(BrowserTest):
                 if (!document.querySelector('[role="timer"]')) return;
                 observer.disconnect();
                 window.firstTimer = JSON.parse(localStorage.getItem('pomodoro:v1')).timer;
+                window.firstAppearance = [document.title, document.documentElement.dataset.theme];
             });
             observer.observe(document, {childList: true, subtree: true});
         })()""")
@@ -742,6 +744,7 @@ class TimerTest(BrowserTest):
         first = self.page.evaluate("window.firstTimer")
         self.assertEqual(first["rounds"], 1)
         self.assertIsNone(first["deadline"])
+        self.assertEqual(self.page.evaluate("window.firstAppearance"), ["专注已完成 · 番茄钟", "dark"])
         self.page.reload()
         self.check_today(1, 1)
 

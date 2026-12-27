@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { Button } from "./components/Button";
 import { FocusHistory } from "./components/FocusHistory";
 import { LocalBackup } from "./components/LocalBackup";
@@ -24,7 +24,7 @@ export default function App() {
   const action = running ? "暂停" : paused ? "继续" : finished ? `开始${MODE_NAMES[nextMode]}` : "开始";
   const title = finished ? status : `${time} ${status}`;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.title = `${title} · 番茄钟`;
   }, [title]);
 
