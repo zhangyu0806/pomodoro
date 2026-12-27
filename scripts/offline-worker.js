@@ -6,12 +6,26 @@ const absolute = (path) => new URL(path, scope).href;
 const assets = new Set([...build.shell, ...build.fonts].map(absolute));
 const reload = (file) => new Request(absolute(file), { cache: "reload", integrity: build.integrity[file] });
 
-async function install(files = build.shell) {
-  const cache = await caches.open(cacheName);
-  await cache.addAll(files.map(reload));
-  if (!files.includes("index.html")) return;
+async function cacheFonts(cache) {
   // A missing optional font should not make the timer unavailable offline.
   await Promise.allSettled(build.fonts.map((file) => cache.add(reload(file))));
+}
+
+async function install() {
+  const cache = await caches.open(cacheName);
+  await cache.addAll(build.shell.map(reload));
+  await cacheFonts(cache);
+}
+
+async function repairEntry(key, response) {
+  // The server may already host a different version. Verify the exact response
+  // we displayed instead of requesting index.html a second time.
+  const digest = await crypto.subtle.digest("SHA-256", await response.clone().arrayBuffer());
+  const integrity = "sha256-" + btoa(String.fromCharCode(...new Uint8Array(digest)));
+  if (integrity !== build.integrity["index.html"]) return;
+  const cache = await caches.open(cacheName);
+  await cache.put(key, response);
+  await cacheFonts(cache);
 }
 
 self.addEventListener("install", (event) => event.waitUntil(install()));
@@ -38,14 +52,17 @@ self.addEventListener("message", (event) => {
     .then((ready) => event.ports[0].postMessage(ready)));
 });
 
-function recoveryPage() {
+function recoveryPage(serverError = false) {
   // The browser may discard all cached files but retain the worker and local storage.
+  const heading = serverError ? "服务暂时不可用" : "请联网重试";
+  const message = serverError ? "请稍后重新加载，已保存的计时和统计会保留。"
+    : "番茄钟的离线文件不完整。联网后重新加载，即可恢复浏览器中已保存的计时和统计。";
   return new Response(`<!doctype html><html lang="zh-CN">
     <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="color-scheme" content="light dark"><title>需要联网恢复 · 番茄钟</title>
+    <meta name="color-scheme" content="light dark"><title>${heading} · 番茄钟</title>
     <style>main{max-width:34rem;margin:12vh auto;padding:0 1.5rem;font:1rem/1.6 system-ui}</style>
-    <main><h1>请联网重试</h1>
-      <p>番茄钟的离线文件不完整。联网后重新加载，即可恢复浏览器中已保存的计时和统计。</p>
+    <main><h1>${heading}</h1>
+      <p>${message}</p>
       <a href="./">重新加载</a>
     </main></html>`, {
     status: 503,
@@ -58,23 +75,21 @@ async function navigate(request, key) {
   // A missing stylesheet still allows access to the timer and local backups.
   if (missing?.every((file) => file.endsWith(".css"))) {
     const cached = await caches.match(key, { cacheName }).catch(() => undefined);
-    if (cached) return cached;
+    if (cached) return { response: cached };
   }
   // The network may already serve a newer release than this worker.
   const response = await fetch(request).catch(() => null);
-  if (!response) return recoveryPage();
-  if (response.ok && missing?.includes("index.html")) {
+  if (!response) return { response: recoveryPage() };
+  if (response.status >= 500) return { response: recoveryPage(true) };
+  if (response.status === 200 && !response.redirected && missing?.includes("index.html")) {
     // After idle eviction WebKit can retain a cache that accepts writes but stays empty.
     if (missing.length === build.shell.length) await caches.delete(cacheName).catch(() => {});
-    // Only repair the entry here. serve() repairs assets the returned document
-    // actually requests, so an obsolete script cannot hold up a valid upgrade.
-    await install(["index.html"]).catch(() => {});
+    return { response, repair: repairEntry(key, response.clone()) };
   }
-  return response;
+  return { response };
 }
 
 async function serve(request, key) {
-  if (request.mode === "navigate" && key === absolute("index.html")) return navigate(request, key);
   const cached = await caches.match(key, { cacheName }).catch(() => undefined);
   if (cached) return cached;
   // Repair an evicted script or style without delaying the cached entry page.
@@ -97,6 +112,12 @@ self.addEventListener("fetch", (event) => {
     url.search = "";
     url.hash = "";
     if (url.href === scope) url.pathname += "index.html";
+    if (url.href === absolute("index.html")) {
+      const navigation = navigate(request, url.href);
+      event.respondWith(navigation.then(({ response }) => response));
+      event.waitUntil(navigation.then(({ repair }) => repair).catch(() => {}));
+      return;
+    }
   }
   if (!assets.has(url.href)) return;
   event.respondWith(serve(request, url.href));

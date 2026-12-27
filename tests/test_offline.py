@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 import unittest
 from urllib.parse import urlsplit
 
@@ -28,6 +28,14 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if hasattr(self.server, "requests"):
             self.server.requests.append(path)
+        if path == "/pomodoro/index.html" and hasattr(self.server, "index_gate"):
+            self.server.index_gate.wait(timeout=15)
+        if path == "/pomodoro/" and getattr(self.server, "home_failure", None):
+            self.send_response(self.server.home_failure)
+            self.send_header("Content-Length", "0")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
         if path.endswith("/"):
             path += "index.html"
         if path == getattr(self.server, "html_fallback", None):
@@ -299,6 +307,86 @@ class OfflineTest(unittest.TestCase):
         }""")
         self.assertIsNotNone(script)
         return script
+
+    def evict_entry(self):
+        name = self.page.evaluate("""async () => {
+            const name = (await caches.keys()).find(s => s.startsWith('pomodoro:' + location.href));
+            const cache = await caches.open(name);
+            return await cache.delete('index.html') ? name : null;
+        }""")
+        self.assertIsNotNone(name)
+        return name
+
+    def start_second_round(self):
+        start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        self.page.clock.install(time=start)
+        self.page.clock.pause_at(start + timedelta(seconds=1))
+        self.load()
+        self.page.get_by_role("button", name="开始", exact=True).click()
+        self.page.clock.fast_forward(25 * 60_000)
+        self.page.get_by_role("button", name="重来").click()
+        expect(self.page.get_by_text("今日专注 1 轮 · 25 分钟", exact=True)).to_be_visible()
+
+    def test_evicted_entry_never_waits_for_a_second_index_request(self):
+        self.start_second_round()
+        self.page.clock.fast_forward(1000)
+        self.page.get_by_role("button", name="暂停").click()
+        saved = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
+        cache = self.evict_entry()
+        self.site.requests.clear()
+        self.site.index_gate = Event()
+        self.addCleanup(self.site.index_gate.set)
+        other = self.context.new_page()
+        other.goto(self.base, timeout=5000)
+        expect(other.get_by_role("status")).to_have_text("专注已暂停")
+        expect(other.get_by_role("timer")).to_have_text("24:59")
+        expect(other.get_by_text("今日专注 1 轮 · 25 分钟", exact=True)).to_be_visible()
+        other.wait_for_function("async name => !!await caches.match('index.html', {cacheName: name})",
+                                arg=cache, timeout=5000)
+        self.assertNotIn("/pomodoro/index.html", self.site.requests)
+        self.stop_site()
+        other.reload()
+        expect(other.get_by_role("status")).to_have_text("专注已暂停")
+        self.assertEqual(other.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+
+    def test_empty_home_failure_after_script_loss_offers_retry_and_keeps_progress(self):
+        self.start_second_round()
+        saved = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
+        self.remove_cached_script()
+        for status in (503, 502):
+            self.site.home_failure = status
+            self.page.reload()
+            expect(self.page.get_by_role("heading", name="服务暂时不可用")).to_be_visible()
+            expect(self.page.get_by_role("link", name="重新加载")).to_be_visible()
+            self.page.clock.fast_forward(5000)
+            self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+            self.assertTrue(self.page.evaluate("caches.match('index.html').then(r => !!r && r.ok)"))
+        self.site.home_failure = None
+        self.page.get_by_role("link", name="重新加载").click()
+        expect(self.page.get_by_role("status")).to_have_text("专注中")
+        expect(self.page.get_by_role("timer")).to_have_text("24:50")
+        self.check_offline_status(True)
+        self.stop_site()
+        self.page.reload()
+        expect(self.page.get_by_role("status")).to_have_text("专注中")
+        self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+        self.page.clock.fast_forward(25 * 60_000 - 10_000)
+        expect(self.page.get_by_role("status")).to_have_text("专注已完成")
+        self.page.reload()
+        expect(self.page.get_by_text("今日专注 2 轮 · 50 分钟", exact=True)).to_be_visible()
+
+    def test_evicted_entry_does_not_mix_new_html_into_old_cache(self):
+        self.load()
+        self.page.get_by_role("slider", name="专注时长").press("Home")
+        old = self.evict_entry()
+        self.publish_next_build()
+        self.page.reload()
+        expect(self.page.locator("#next-build")).to_have_text("Updated")
+        self.page.evaluate("navigator.serviceWorker.ready.then(r => r.update()).then(() => true)")
+        self.page.wait_for_function("navigator.serviceWorker.ready.then(r => !!r.waiting)")
+        self.assertFalse(self.page.evaluate(
+            "async name => !!await caches.match('index.html', {cacheName: name})", old))
+        self.check_offline_upgrade()
 
     def test_script_outage_after_eviction_preserves_running_timer_and_retries(self):
         self.load()
