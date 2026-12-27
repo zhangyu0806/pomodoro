@@ -341,6 +341,31 @@ class OfflineTest(unittest.TestCase):
         self.page.get_by_role("link", name="重新加载").click()
         expect(self.page.get_by_role("timer")).to_have_text("25:00")
 
+    def test_stalled_script_offers_retry_and_can_still_resume_without_a_reload(self):
+        self.page.add_init_script("Object.defineProperty(navigator, 'serviceWorker', {value: undefined})")
+        start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        self.page.clock.install(time=start)
+        self.page.clock.pause_at(start + timedelta(seconds=1))
+        self.page.goto(self.base)
+        self.page.get_by_role("button", name="开始", exact=True).click()
+        saved = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
+        pending = []
+        self.page.route("**/assets/*.js", lambda route: pending.append(route))
+        with self.page.expect_request("**/assets/*.js"):
+            self.page.reload(wait_until="commit")
+        self.page.locator("#load-error").wait_for(state="attached")
+        expect(self.page.get_by_role("link", name="重新加载")).to_have_count(0)
+        self.page.clock.fast_forward(10_000)
+        expect(self.page.get_by_role("link", name="重新加载")).to_be_visible()
+        expect(self.page.get_by_text("仍在加载", exact=False)).to_be_visible()
+        self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+        self.assertEqual(len(pending), 1)
+        pending[0].continue_()
+        expect(self.page.get_by_role("status")).to_have_text("专注中")
+        expect(self.page.get_by_role("timer")).to_have_text("24:50")
+        expect(self.page.get_by_role("link", name="重新加载")).to_have_count(0)
+        self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+
     def publish_next_build(self, script=None):
         files = self.site.files
         index = "/pomodoro/index.html"
