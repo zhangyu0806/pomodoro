@@ -31,6 +31,15 @@ class Handler(BaseHTTPRequestHandler):
         if hasattr(self.server, "requests"):
             self.server.requests.append(path)
         if path == getattr(self.server, "blocked_path", None):
+            if self.server.prefix_size:
+                body = self.server.files[path + "index.html"]
+                self.send_response(200)
+                self.send_header("Content-Type", TYPES[".html"])
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body[:self.server.prefix_size])
+                self.wfile.flush()
             self.server.gate.wait(timeout=20)
             self.close_connection = True
             return
@@ -350,9 +359,10 @@ class OfflineTest(unittest.TestCase):
         self.page.get_by_role("button", name="重来").click()
         expect(self.page.get_by_text("今日专注 1 轮 · 25 分钟", exact=True)).to_be_visible()
 
-    def block_request(self, path):
+    def block_request(self, path, prefix_size=0):
         self.site.gate = Event()
         self.addCleanup(self.site.gate.set)
+        self.site.prefix_size = prefix_size
         self.site.blocked_path = path
 
     def test_evicted_entry_never_waits_for_a_second_index_request(self):
@@ -394,6 +404,56 @@ class OfflineTest(unittest.TestCase):
         other.reload()
         expect(other.get_by_role("status")).to_have_text("专注中")
         self.assertEqual(other.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+
+    def check_home_retry(self, *, stall_after=0, body=None, status=None):
+        self.start_second_round()
+        self.page.clock.fast_forward(1000)
+        self.page.get_by_role("button", name="暂停").click()
+        saved = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
+        cache = self.evict_entry()
+        index = "/pomodoro/index.html"
+        original = self.site.files[index]
+        if stall_after:
+            self.block_request("/pomodoro/", prefix_size=stall_after)
+        self.site.home_failure = status
+        if body is not None:
+            self.site.files[index] = body
+
+        other = self.context.new_page()
+        other.goto(self.base, timeout=12_000)
+        retry = other.get_by_role("link", name="重新加载")
+        expect(retry).to_be_visible()
+        self.assertFalse(other.evaluate(
+            "async name => !!await caches.match('index.html', {cacheName: name})", cache))
+        self.assertEqual(other.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+
+        if stall_after:
+            self.site.blocked_path = None
+            self.site.gate.set()
+        self.site.home_failure = None
+        self.site.files[index] = original
+        retry.click()
+        expect(other.get_by_role("timer")).to_have_text("24:59")
+        expect(other.get_by_role("status")).to_have_text("专注已暂停")
+        expect(other.get_by_text("今日专注 1 轮 · 25 分钟", exact=True)).to_be_visible()
+        other.wait_for_function("async name => !!await caches.match('index.html', {cacheName: name})",
+                                arg=cache, timeout=5000)
+        self.stop_site()
+        other.reload()
+        expect(other.get_by_role("status")).to_have_text("专注已暂停")
+        self.assertEqual(other.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+
+    def test_stall_after_partial_head_offers_retry(self):
+        self.check_home_retry(stall_after=1024)
+
+    def test_truncated_entry_with_matching_content_length_offers_retry(self):
+        self.check_home_retry(body=self.site.files["/pomodoro/index.html"][:1024])
+
+    def test_whitespace_entry_offers_retry(self):
+        self.check_home_retry(body=b" \n\t ")
+
+    def test_empty_not_found_entry_offers_retry(self):
+        self.check_home_retry(status=404)
 
     def test_empty_home_failure_after_script_loss_offers_retry_and_keeps_progress(self):
         self.start_second_round()

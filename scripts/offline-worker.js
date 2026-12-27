@@ -17,10 +17,10 @@ async function install() {
   await cacheFonts(cache);
 }
 
-async function repairEntry(key, response) {
+async function repairEntry(key, response, bytes) {
   // The server may already host a different version. Verify the exact response
   // we displayed instead of requesting index.html a second time.
-  const digest = await crypto.subtle.digest("SHA-256", await response.clone().arrayBuffer());
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
   const integrity = "sha256-" + btoa(String.fromCharCode(...new Uint8Array(digest)));
   if (integrity !== build.integrity["index.html"]) return;
   const cache = await caches.open(cacheName);
@@ -76,18 +76,17 @@ async function loadEntry(request) {
   const timeout = setTimeout(() => controller.abort(), 8000);
   try {
     const response = await fetch(request, { signal: controller.signal });
-    if (response.status >= 500) return recoveryPage(true);
-    if (response.status === 200) {
-      // An empty 200 need not have Content-Length. Check only the first chunk
-      // so the browser can start parsing while the rest is still arriving.
-      const reader = response.clone().body?.getReader();
-      const first = await reader?.read();
-      reader?.cancel().catch(() => {});
-      if (!first || first.done) return recoveryPage(true);
-    }
-    return response;
+    if (response.type === "opaqueredirect") return { response };
+    if (response.status !== 200) return { response: recoveryPage(true) };
+    // Once a partial head is handed to the browser there may be no body to
+    // display a retry link. Keep the small entry under the same time limit
+    // through EOF, including when a server reports a truncated length as OK.
+    const bytes = await response.clone().arrayBuffer();
+    const html = new TextDecoder().decode(bytes);
+    if (!/<\/(body|html)\s*>/i.test(html)) return { response: recoveryPage(true) };
+    return { response, bytes };
   } catch {
-    return recoveryPage(controller.signal.aborted);
+    return { response: recoveryPage(controller.signal.aborted) };
   } finally {
     clearTimeout(timeout);
   }
@@ -101,11 +100,11 @@ async function navigate(request, key) {
     if (cached) return { response: cached };
   }
   // The network may already serve a newer release than this worker.
-  const response = await loadEntry(request);
-  if (response.status === 200 && !response.redirected && missing?.includes("index.html")) {
+  const { response, bytes } = await loadEntry(request);
+  if (bytes && !response.redirected && missing?.includes("index.html")) {
     // After idle eviction WebKit can retain a cache that accepts writes but stays empty.
     if (missing.length === build.shell.length) await caches.delete(cacheName).catch(() => {});
-    return { response, repair: repairEntry(key, response.clone()) };
+    return { response, repair: repairEntry(key, response.clone(), bytes) };
   }
   return { response };
 }
