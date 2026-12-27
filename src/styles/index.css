@@ -1,6 +1,10 @@
 @import "./tokens.css";
-@import "tailwindcss";
+@import "tailwindcss" source(none);
 @import "./theme.css";
+
+/* Documentation and test examples should not change the offline build. */
+@source "../";
+@source "../../index.html";
 
 @custom-variant compact {
   @media (min-width: 34rem) and (max-height: 32rem) {
