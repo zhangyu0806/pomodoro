@@ -784,6 +784,7 @@ class TimerTest(BrowserTest):
         self.page.goto(BASE)
         self.check("00:50", 0)
         writes = self.page.evaluate("window.writes")
+        self.assertEqual(writes, 1)  # The damaged checkpoint was replaced before first paint.
         self.clock.run_for(20_000)
         self.check("00:30", 0)
         self.assertEqual(self.page.evaluate("window.writes"), writes)

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { recentDays } from "../history";
 import { readStorage, writeStorage } from "../storage";
@@ -158,7 +158,9 @@ export function useTimer() {
     });
   }
 
-  useEffect(() => {
+  // A visible timer must already have its clock, checkpoint and listeners.
+  // Otherwise an immediate reload can lose progress before the first tick.
+  useLayoutEffect(() => {
     let timeout: number;
     // The deadline measures elapsed time. Callbacks only refresh the display.
     const refresh = (event?: Event | "subscribe") => {
