@@ -28,6 +28,11 @@ export function offline(fonts: string[]): Plugin {
         if (!integrity[path]) this.error(`Missing entry script: ${path}`);
         return tag.replace("<script ", `<script integrity="${integrity[path]}" `);
       });
+      // A stalled stylesheet must not block the module or the retry link.
+      // The entry script applies the stylesheet as soon as it loads.
+      entry.source = entry.source
+        .replace("<html ", "<html data-deferred-styles ")
+        .replaceAll('<link rel="stylesheet"', '<link rel="stylesheet" media="not all"');
       integrity["index.html"] = digest(entry.source);
       for (const file of fonts) {
         const content = readFileSync(new URL(`../public/${file}`, import.meta.url));

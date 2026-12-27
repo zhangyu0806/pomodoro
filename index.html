@@ -5,18 +5,37 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>番茄钟 Pomodoro</title>
   <script>
+    // The web build loads CSS without blocking the timer. Avoid a flash of
+    // unstyled controls, but keep them usable if the stylesheet never arrives.
+    const page = document.documentElement;
+    const showPage = () => page.style.removeProperty("visibility");
+    if (page.hasAttribute("data-deferred-styles")) {
+      page.style.visibility = "hidden";
+      document.addEventListener("load", (event) => {
+        const link = event.target;
+        if (link instanceof HTMLLinkElement && link.rel === "stylesheet" && link.media === "not all") {
+          link.media = "all";
+          showPage();
+        }
+      }, true);
+    }
     // A pending module delays both DOMContentLoaded and the load event.
     const slowLoad = setTimeout(() => {
+      showPage();
       const waiting = document.getElementById("load-wait");
       if (waiting) waiting.hidden = false;
     }, 8000);
-    window.addEventListener("load", () => clearTimeout(slowLoad), { once: true });
+    window.addEventListener("load", () => {
+      clearTimeout(slowLoad);
+      showPage();
+    }, { once: true });
 
     // This must work even when neither the entry module nor the worker can start.
     window.addEventListener("error", (event) => {
       if (!(event.target instanceof HTMLScriptElement || event instanceof ErrorEvent)) return;
       clearTimeout(slowLoad);
       const reveal = () => {
+        showPage();
         const fallback = document.getElementById("load-error");
         if (fallback) {
           document.getElementById("load-wait").hidden = true;

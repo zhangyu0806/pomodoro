@@ -11,6 +11,7 @@ from pathlib import Path
 import random
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
+import time
 import unittest
 from urllib.parse import urlsplit
 
@@ -30,6 +31,9 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if hasattr(self.server, "requests"):
             self.server.requests.append(path)
+        if path == getattr(self.server, "slow_style", None):
+            self.server.style_requested.set()
+            self.server.style_ready.wait(timeout=20)
         if path == getattr(self.server, "blocked_path", None):
             if self.server.prefix_size:
                 body = self.server.files[path + "index.html"]
@@ -125,6 +129,15 @@ class OfflineTest(unittest.TestCase):
         expect(self.page.get_by_role("timer")).to_have_text("25:00")
         self.page.wait_for_function("!!navigator.serviceWorker.controller")
         self.assertEqual(self.page.evaluate("navigator.serviceWorker.controller.scriptURL"), self.base + "sw.js")
+
+    def wait_for_async_check(self, page, check, arg=None, timeout=5):
+        # wait_for_function can stop on a truthy Promise that resolves to false.
+        # evaluate awaits the boolean. Use a real deadline even with a frozen page clock.
+        end = time.monotonic() + timeout
+        while not page.evaluate(check, arg):
+            if time.monotonic() >= end:
+                self.fail(f"Timed out waiting for {check}")
+            time.sleep(0.05)
 
     def check_offline_status(self, ready):
         self.page.locator("summary").click()
@@ -293,6 +306,36 @@ class OfflineTest(unittest.TestCase):
         expect(self.page.get_by_role("timer")).to_have_text("01:00")
         self.check_offline_status(True)
 
+    def test_slow_stylesheet_allows_resume_and_applies_when_ready(self):
+        self.load()
+        self.page.get_by_role("button", name="开始", exact=True).click()
+        self.page.get_by_role("button", name="暂停").click()
+        self.site.slow_style = self.page.evaluate("""async () => {
+            const cache = await caches.open((await caches.keys())[0]);
+            const url = document.querySelector('link[rel=stylesheet]').href;
+            return await cache.delete(url) ? new URL(url).pathname : null;
+        }""")
+        self.assertIsNotNone(self.site.slow_style)
+        self.site.requests.clear()
+        self.site.style_requested = Event()
+        self.site.style_ready = Event()
+        self.addCleanup(self.site.style_ready.set)
+        other = self.context.new_page()
+        other.goto(self.base, wait_until="commit")
+        self.assertTrue(self.site.style_requested.wait(timeout=5))
+        expect(other.get_by_role("timer")).to_be_hidden()
+        other.get_by_role("button", name="继续", exact=True).click(timeout=12_000)
+        expect(other.get_by_role("status")).to_have_text("专注中")
+        self.assertFalse(self.site.style_ready.is_set())
+        self.site.style_ready.set()
+        other.wait_for_load_state("load", timeout=5000)
+        expect(other.locator("main")).to_have_css("display", "flex")
+        self.assertEqual(self.site.requests.count(self.site.slow_style), 1)
+        self.stop_site()
+        other.reload()
+        expect(other.get_by_role("status")).to_have_text("专注中")
+        expect(other.locator("main")).to_have_css("display", "flex")
+
     def test_offline_missing_style_still_allows_access_to_timer_and_backup(self):
         self.load()
         self.assertTrue(self.page.evaluate("""async () => {
@@ -378,8 +421,7 @@ class OfflineTest(unittest.TestCase):
         expect(other.get_by_role("status")).to_have_text("专注已暂停")
         expect(other.get_by_role("timer")).to_have_text("24:59")
         expect(other.get_by_text("今日专注 1 轮 · 25 分钟", exact=True)).to_be_visible()
-        other.wait_for_function("async name => !!await caches.match('index.html', {cacheName: name})",
-                                arg=cache, timeout=5000)
+        self.wait_for_async_check(other, "async name => !!await caches.match('index.html', {cacheName: name})", cache)
         self.assertNotIn("/pomodoro/index.html", self.site.requests)
         self.stop_site()
         other.reload()
@@ -399,7 +441,7 @@ class OfflineTest(unittest.TestCase):
         self.site.gate.set()
         other.get_by_role("link", name="重新加载").click()
         expect(other.get_by_role("status")).to_have_text("专注中")
-        other.wait_for_function("caches.match('index.html').then(r => !!r && r.ok)")
+        self.wait_for_async_check(other, "caches.match('index.html').then(r => !!r && r.ok)", timeout=30)
         self.stop_site()
         other.reload()
         expect(other.get_by_role("status")).to_have_text("专注中")
@@ -436,8 +478,7 @@ class OfflineTest(unittest.TestCase):
         expect(other.get_by_role("timer")).to_have_text("24:59")
         expect(other.get_by_role("status")).to_have_text("专注已暂停")
         expect(other.get_by_text("今日专注 1 轮 · 25 分钟", exact=True)).to_be_visible()
-        other.wait_for_function("async name => !!await caches.match('index.html', {cacheName: name})",
-                                arg=cache, timeout=5000)
+        self.wait_for_async_check(other, "async name => !!await caches.match('index.html', {cacheName: name})", cache)
         self.stop_site()
         other.reload()
         expect(other.get_by_role("status")).to_have_text("专注已暂停")
@@ -489,7 +530,7 @@ class OfflineTest(unittest.TestCase):
         self.page.reload()
         expect(self.page.locator("#next-build")).to_have_text("Updated")
         self.page.evaluate("navigator.serviceWorker.ready.then(r => r.update()).then(() => true)")
-        self.page.wait_for_function("navigator.serviceWorker.ready.then(r => !!r.waiting)")
+        self.wait_for_async_check(self.page, "navigator.serviceWorker.ready.then(r => !!r.waiting)")
         self.assertFalse(self.page.evaluate(
             "async name => !!await caches.match('index.html', {cacheName: name})", old))
         self.check_offline_upgrade()
@@ -605,7 +646,7 @@ class OfflineTest(unittest.TestCase):
         expect(self.page.get_by_role("timer")).to_have_text("01:00")
         self.assertNotIn(obsolete, self.site.requests)
         self.page.evaluate("navigator.serviceWorker.ready.then(r => r.update()).then(() => true)")
-        self.page.wait_for_function("navigator.serviceWorker.ready.then(r => !!r.waiting)")
+        self.wait_for_async_check(self.page, "navigator.serviceWorker.ready.then(r => !!r.waiting)")
         self.check_offline_upgrade()
 
     def check_rejected_upgrade(self):
@@ -642,7 +683,7 @@ class OfflineTest(unittest.TestCase):
         self.page.get_by_role("slider", name="专注时长").press("Home")
         self.publish_next_build()
         self.page.evaluate("navigator.serviceWorker.ready.then(r => r.update()).then(() => true)")
-        self.page.wait_for_function("navigator.serviceWorker.ready.then(r => !!r.waiting)")
+        self.wait_for_async_check(self.page, "navigator.serviceWorker.ready.then(r => !!r.waiting)")
         expect(self.page.locator("#next-build")).to_have_count(0)
         self.check_offline_upgrade()
 
@@ -650,13 +691,19 @@ class OfflineTest(unittest.TestCase):
         observer = self.context.new_page()
         observer.goto(self.origin + "/other/")
         self.assertFalse(observer.evaluate("!!navigator.serviceWorker.controller"))
+        # Observe the waiting registration before closing its last client.
+        # WebKit can retain an "activating" snapshot if first queried mid-switch.
+        self.wait_for_async_check(observer, """async () => {
+            const reg = await navigator.serviceWorker.getRegistration('/pomodoro/');
+            return reg?.active?.state === 'activated' && reg.waiting?.state === 'installed';
+        }""")
         self.page.close()
-        observer.wait_for_function("""async () => {
+        self.wait_for_async_check(observer, """async () => {
             const keys = (await caches.keys()).filter(s => s.startsWith('pomodoro:' + location.origin + '/pomodoro/:'));
             const reg = await navigator.serviceWorker.getRegistration('/pomodoro/');
             return keys.length === 1 && keys[0].endsWith(':next') &&
                 reg?.active?.state === 'activated' && !reg.installing && !reg.waiting;
-        }""")
+        }""", timeout=30)
         self.stop_site()
         observer.goto(self.base)
         expect(observer.locator("#next-build")).to_have_text("Updated")
