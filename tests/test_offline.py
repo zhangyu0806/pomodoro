@@ -33,6 +33,11 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if hasattr(self.server, "requests"):
             self.server.requests.append(path)
+        delay = getattr(self.server, "delays", {}).get(path)
+        if delay:
+            requested, release = delay
+            requested.set()
+            release.wait(timeout=20)
         if path == getattr(self.server, "slow_style", None):
             self.server.style_requested.set()
             self.server.style_ready.wait(timeout=20)
@@ -288,6 +293,100 @@ class OfflineTest(unittest.TestCase):
         self.page.reload()
         expect(self.page.get_by_role("status")).to_have_text("专注中")
         self.assertEqual(errors, [])
+
+    def prepare_download(self):
+        # Let the timer load immediately but delay the worker's separate
+        # index.html fetch and the user-requested portable file independently.
+        entry, file = "/pomodoro/index.html", "/pomodoro/pomodoro.html"
+        self.site.delays = {path: (Event(), Event()) for path in (entry, file)}
+        for _, release in self.site.delays.values():
+            self.addCleanup(release.set)
+        self.page.goto(self.base)
+        self.page.get_by_role("button", name="开始", exact=True).click()
+        self.page.locator("summary").click()
+        button = self.page.get_by_role("button", name="下载单文件版")
+        expect(button).to_be_visible()
+        self.assertTrue(self.site.delays[entry][0].wait(5))
+        self.assertNotIn(file, self.site.requests)
+        return button
+
+    def stalled_download(self):
+        button = self.prepare_download()
+        entry, file = "/pomodoro/index.html", "/pomodoro/pomodoro.html"
+        button.press("Enter")
+        self.assertTrue(self.site.delays[file][0].wait(5))
+        expect(self.page.get_by_role("button", name="正在下载…")).to_be_visible()
+        return self.site.delays[entry][1], self.site.delays[file][1]
+
+    def finish_install_before_activation(self):
+        self.site.delays["/pomodoro/index.html"][1].set()
+        expect(self.page.get_by_text("离线缓存已就绪", exact=False)).to_be_visible()
+        self.assertNotIn("/pomodoro/pomodoro.html", self.site.requests)
+        self.site.delays["/pomodoro/pomodoro.html"][1].set()
+
+    def test_install_finishing_keeps_a_focused_download_available(self):
+        button = self.prepare_download()
+        button.focus()
+        self.finish_install_before_activation()
+        expect(button).to_be_focused()
+        with self.page.expect_download() as info:
+            self.page.keyboard.press("Enter")
+        self.assertEqual(info.value.path().read_bytes(), self.site.files["/pomodoro/pomodoro.html"])
+
+    def test_install_finishing_keeps_a_pressed_download_under_the_pointer(self):
+        button = self.prepare_download()
+        button.hover()
+        self.page.mouse.down()
+        self.finish_install_before_activation()
+        expect(button).to_be_visible()
+        with self.page.expect_download() as info:
+            self.page.mouse.up()
+        self.assertEqual(info.value.path().read_bytes(), self.site.files["/pomodoro/pomodoro.html"])
+
+    def test_install_finishing_does_not_drop_a_requested_download_or_keyboard_focus(self):
+        ready, finish = self.stalled_download()
+        saved = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
+        ready.set()
+        expect(self.page.get_by_text("离线缓存已就绪", exact=False)).to_be_visible()
+        busy = self.page.get_by_role("button", name="正在下载…")
+        expect(busy).to_be_focused()
+        self.page.keyboard.press("Enter")
+        with self.page.expect_download() as info:
+            finish.set()
+        self.assertEqual(info.value.path().read_bytes(), self.site.files["/pomodoro/pomodoro.html"])
+        self.assertEqual(self.site.requests.count("/pomodoro/pomodoro.html"), 1)
+        expect(self.page.get_by_role("button", name="下载单文件版")).to_be_focused()
+        self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+        self.page.locator("summary").click()
+        self.check_offline_status(True)
+
+    def test_closing_backup_keeps_a_requested_download_alive(self):
+        ready, finish = self.stalled_download()
+        self.page.locator("summary").click()
+        ready.set()
+        self.page.wait_for_function("!!navigator.serviceWorker.controller")
+        with self.page.expect_download() as info:
+            finish.set()
+        self.assertEqual(info.value.path().read_bytes(), self.site.files["/pomodoro/pomodoro.html"])
+        expect(self.page.get_by_role("status")).to_have_text("专注中")
+        self.check_offline_status(True)
+
+    def test_install_does_not_hide_a_failed_portable_download_or_skip_integrity(self):
+        downloads = []
+        self.page.on("download", lambda item: downloads.append(item))
+        ready, finish = self.stalled_download()
+        ready.set()
+        expect(self.page.get_by_text("离线缓存已就绪", exact=False)).to_be_visible()
+        path = "/pomodoro/pomodoro.html"
+        valid = self.site.files[path]
+        self.site.files[path] = self.site.files["/pomodoro/index.html"]
+        finish.set()
+        expect(self.page.get_by_text("下载失败", exact=False)).to_be_visible()
+        self.assertEqual(downloads, [])
+        self.site.files[path] = valid
+        with self.page.expect_download() as info:
+            self.page.get_by_role("button", name="下载单文件版").press("Enter")
+        self.assertEqual(info.value.path().read_bytes(), valid)
 
     def test_unavailable_cache_offers_verified_portable_copy_without_user_data(self):
         self.page.add_init_script("Object.defineProperty(navigator, 'serviceWorker', {value: undefined})")

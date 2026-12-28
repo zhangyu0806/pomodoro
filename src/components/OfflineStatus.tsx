@@ -1,21 +1,27 @@
 import { useEffect, useRef, useState } from "react";
 import { downloadFile } from "../download";
 
-export function OfflineStatus() {
+export function OfflineStatus({ open }: { open: boolean }) {
   if (document.documentElement.hasAttribute("data-standalone")) {
+    if (!open) return null;
     return (
       <p className="mt-2 text-[var(--color-text-muted)]">
         单文件版可直接离线使用。同一浏览器打开的副本可能共用记录。移动文件或更换浏览器前，请先导出备份。
       </p>
     );
   }
-  return <CacheStatus />;
+  return <CacheStatus open={open} />;
 }
 
-function PortableDownload({ integrity }: { integrity: string }) {
+function PortableDownload({ integrity, open, offer }: { integrity: string; open: boolean; offer: boolean }) {
   const request = useRef<AbortController | null>(null);
-  const [status, setStatus] = useState<"idle" | "loading" | "failed">("idle");
+  const [status, setStatus] = useState<"idle" | "loading" | "failed" | "sent">("idle");
   useEffect(() => () => request.current?.abort(), []);
+  // A cache check can finish while the download is in flight. Keep the
+  // request and any retry available, including while the panel is closed.
+  useEffect(() => {
+    if (!open && status === "sent") setStatus("idle");
+  }, [open, status]);
 
   async function download() {
     if (request.current) return;
@@ -31,7 +37,7 @@ function PortableDownload({ integrity }: { integrity: string }) {
       const blob = await response.blob();
       if (controller.signal.aborted) throw new Error("Standalone download cancelled");
       downloadFile(blob, "番茄钟.html");
-      setStatus("idle");
+      setStatus("sent");
     } catch {
       setStatus("failed");
     } finally {
@@ -40,22 +46,38 @@ function PortableDownload({ integrity }: { integrity: string }) {
     }
   }
 
+  if (!open || (!offer && status === "idle")) return null;
   return (
     <span className="block mt-2">
-      <button type="button" className="underline cursor-pointer" disabled={status === "loading"} onClick={download}>
+      <button type="button" className="underline cursor-pointer" aria-disabled={status === "loading"} onClick={download}>
         {status === "loading" ? "正在下载…" : "下载单文件版"}
       </button>
-      {status === "failed" ? " · 下载失败，请联网刷新后重试。" : "，双击即可离线使用。进度需另行导出。"}
+      {status === "failed" ? " · 下载失败，请联网后重试。若需刷新，请先备份进度。"
+        : status === "sent" ? " · 已请求浏览器保存。进度需另行导出。"
+        : "，双击即可离线使用。进度需另行导出。"}
     </span>
   );
 }
 
-function CacheStatus() {
+function CacheStatus({ open }: { open: boolean }) {
   const integrity = document.documentElement.dataset.portableIntegrity;
   const [ready, setReady] = useState<boolean | null>(null);
   const [waiting, setWaiting] = useState(false);
+  const [offer, setOffer] = useState(false);
 
   useEffect(() => {
+    if (!open) {
+      setReady(null);
+      setWaiting(false);
+      setOffer(false);
+      return;
+    }
+    function report(available: boolean) {
+      setReady(available);
+      // A user may have focused or pressed the button but not yet clicked.
+      // Keep the option in place until the panel is closed.
+      if (!available) setOffer(true);
+    }
     let workers: ServiceWorkerContainer | undefined;
     try {
       workers = navigator.serviceWorker;
@@ -63,7 +85,7 @@ function CacheStatus() {
       // Some private browsing policies deny access to the worker container.
     }
     if (!workers) {
-      setReady(false);
+      report(false);
       return;
     }
 
@@ -105,7 +127,7 @@ function CacheStatus() {
       updates?.abort();
       if (workers?.controller?.scriptURL !== script) {
         setWaiting(false);
-        setReady(false);
+        report(false);
         return;
       }
       const worker = workers.controller;
@@ -117,7 +139,7 @@ function CacheStatus() {
       function finish(value: boolean) {
         if (port !== port1) return;
         stop();
-        setReady(value);
+        report(value);
       }
       port1.onmessage = (event) => finish(event.data === true);
       timeout = window.setTimeout(() => finish(false), 3000);
@@ -138,18 +160,18 @@ function CacheStatus() {
       document.removeEventListener("visibilitychange", check);
       window.removeEventListener("offline", check);
     };
-  }, []);
+  }, [open]);
 
   return (
     <p className="mt-2 text-[var(--color-text-muted)]" aria-live="polite">
-      {ready === null ? "正在检查离线缓存…" : ready
+      {!open ? null : ready === null ? "正在检查离线缓存…" : ready
         ? "离线缓存已就绪，可在此浏览器离线打开。"
         : waiting ? "当前版本的离线缓存尚未就绪。"
         : "离线缓存尚未就绪，请联网后刷新。"}
       {waiting && (
         <span className="block mt-2">新版已下载。请先导出未保存的进度，关闭所有番茄钟网页和应用窗口后再打开。</span>
       )}
-      {ready === false && integrity && <PortableDownload integrity={integrity} />}
+      {integrity && <PortableDownload integrity={integrity} open={open} offer={offer} />}
     </p>
   );
 }

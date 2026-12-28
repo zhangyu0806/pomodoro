@@ -161,7 +161,7 @@ export function LocalBackup({
       <summary className="cursor-pointer py-1" onClick={() => { if (!open) reviewSnapshot(); }}>
         <span>本地备份与恢复</span><span aria-live="polite">{recovery && " · 有未保存的进度"}</span>
       </summary>
-      {open && <OfflineStatus />}
+      <OfflineStatus open={open} />
       {recovery && displaced && !preview && (
         <div className="mt-3 grid gap-2">
           <p>已同步浏览器中的进度。刷新或关闭前，可单独导出本页未保存的记录。</p>
