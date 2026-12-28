@@ -437,6 +437,39 @@ class BackupTest(BrowserTest):
         self.page.reload()
         self.check("25:00", 0)
 
+    def test_export_before_first_wake_tick_updates_page_save_and_backup_together(self):
+        self.clock.set_system_time(datetime(2026, 1, 1, 15, 58, 30, tzinfo=timezone.utc))
+        self.click("开始")
+        self.clock.fast_forward(18_000)
+        self.open_backup()
+        self.clock.set_system_time(datetime(2026, 1, 2, tzinfo=timezone.utc))
+        exported = json.loads(self.download())["session"]["timer"]
+        self.assertEqual(exported["daily"], {"day": "2026-1-1", "rounds": 1, "minutes": 1})
+        self.check("00:00", 1)
+        self.check_today(0, 0)
+        self.assertEqual(self.page.evaluate("JSON.parse(localStorage.getItem('pomodoro:v1')).timer"), exported)
+        self.page.reload()
+        self.check("00:00", 1)
+        self.check_today(0, 0)
+
+    def test_restore_and_undo_after_sleep_refresh_their_calendar_without_a_tick(self):
+        self.open_backup()
+        self.click("开始")
+        self.clock.fast_forward(60_000)
+        raw = self.download()
+        self.click("重来")
+        self.clock.fast_forward(60_000)
+        self.check_today(2, 2)
+        self.select(raw)
+        expect(self.page.get_by_role("button", name="确认恢复")).to_be_visible()
+        for day, action, rounds in ((2, "确认恢复", 1), (3, "撤销恢复", 2)):
+            self.clock.set_system_time(datetime(2026, 1, day, tzinfo=timezone.utc))
+            self.click(action)
+            self.check("00:00", rounds)
+            self.check_today(0, 0)
+            expect(self.page.locator("table time").first).to_have_attribute("datetime", f"2026-01-{day:02}")
+            self.assertEqual(json.loads(self.download())["session"]["timer"]["daily"]["rounds"], rounds)
+
     def test_export_reads_newer_pause_before_delayed_storage_event(self):
         self.page.add_init_script("""window.addEventListener('storage',
             event => event.stopImmediatePropagation(), true)""")

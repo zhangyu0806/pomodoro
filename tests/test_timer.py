@@ -148,6 +148,34 @@ class TimerTest(BrowserTest):
         self.page.reload()
         self.check("00:00", 1)
 
+    def test_duration_change_before_wake_callback_credits_original_day_and_duration(self):
+        evening = datetime(2026, 12, 31, 15, 58, 30, tzinfo=timezone.utc)
+        self.clock.set_system_time(evening)
+        self.click("开始")
+        self.click("近 7 天")
+        self.clock.fast_forward(18_000)
+        self.clock.set_system_time(evening + timedelta(hours=8))
+        self.page.get_by_role("slider", name="专注时长").press("ArrowRight")
+        self.check("00:00", 1)
+        self.check_today(0, 0)
+        self.assertEqual(self.week_rows()[:2], [["2027-01-01", 0, 0], ["2026-12-31", 1, 1]])
+        self.page.reload()
+        self.check("00:00", 1)
+        self.click("重来")
+        self.check("02:00", 1)
+
+    def test_idle_actions_update_the_calendar_before_midnight_callbacks(self):
+        self.click("开始")
+        self.clock.fast_forward(60_000)
+        self.check_today(1, 1)
+        self.click("近 7 天")
+        for day, action in enumerate(("重置", "短休", "恢复默认时长"), start=2):
+            self.clock.set_system_time(datetime(2026, 1, day, tzinfo=timezone.utc))
+            self.click(action)
+            self.check_today(0, 0)
+            self.assertEqual(self.week_rows()[0], [f"2026-01-{day:02}", 0, 0])
+            self.assertEqual(self.week_rows()[day - 1], ["2026-01-01", 1, 1])
+
     def test_review_just_before_midnight_reschedules_a_paused_timer_after_sleep(self):
         self.click("开始")
         self.clock.fast_forward(12_250)

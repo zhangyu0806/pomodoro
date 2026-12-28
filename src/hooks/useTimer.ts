@@ -147,34 +147,39 @@ export function useTimer() {
     if (raw !== undefined && raw !== stored.current) sync();
   }, [sync]);
 
-  // A local file can share storage without receiving storage or focus events.
-  // Pin a preview to the save we just read, before the asynchronous file read.
-  function syncSnapshot() {
+  // A user action may arrive before the first timer callback after sleep.
+  // Settle the original round before editing settings or exporting a copy.
+  function reviewSession() {
     const latest = sync() ?? { durations, timer };
-    // The user can open history before the first clock callback after sleep.
     const { now, update } = readClock();
     const current = { ...latest, timer: update(latest.timer) };
     reschedule.current?.(now, current.timer.deadline);
     if (current.timer !== latest.timer) setSession(current);
-    return savedSession(current);
+    return current;
+  }
+
+  // Pin a preview to the save we just read, before the asynchronous file read.
+  function syncSnapshot() {
+    return savedSession(reviewSession());
   }
 
   function sessionForExport() {
     // If access returns on this very click, export the unsaved progress the
     // user could see. Otherwise honor any pause we missed from another tab.
     const protectLocal = unsaved.current === snapshot;
-    const latest = sync();
-    return !protectLocal && latest ? latest : { durations, timer: readClock().update(timer) };
+    const current = reviewSession();
+    return protectLocal ? { durations, timer: readClock().update(timer) } : current;
   }
 
   function applyBackup(next: Session, expected: string): RestorePoint | null {
     // Do not replace changes from another tab or an edit made during the preview.
     if (expected !== snapshot || stored.current !== readStorage(KEY)) {
-      sync();
+      reviewSession();
       return null;
     }
-    // A user action can run before the first timer callback after waking from sleep.
     const { now, target, update } = readClock();
+    // A restore or undo can leave both deadlines null, so the effect won't rerun.
+    reschedule.current?.(now, target);
     if (target !== null && target <= now) {
       setSession({ durations, timer: update(timer) });
       return null;
@@ -208,7 +213,8 @@ export function useTimer() {
 
   function switchMode(next: Mode) {
     if (!syncTimerAction()) return;
-    const { update } = readClock();
+    const { now, update } = readClock();
+    reschedule.current?.(now, null);
     setSession(({ durations, timer }) => ({
       durations, timer: freshTimer(next, durations[next], update(timer)),
     }));
@@ -226,14 +232,14 @@ export function useTimer() {
 
   function setDuration(mode: Mode, minutes: number) {
     if (!validMinutes(minutes)) return;
-    const latest = sync();
-    if (latest && latest.durations[mode] !== durations[mode]) return;
+    const latest = reviewSession();
+    if (latest.durations[mode] !== durations[mode]) return;
     setSession(({ durations, timer }) => configure(timer, { ...durations, [mode]: minutes }));
   }
 
   function resetDurations() {
-    const latest = sync();
-    if (latest && MODES.some((mode) => latest.durations[mode] !== durations[mode])) return;
+    const latest = reviewSession();
+    if (MODES.some((mode) => latest.durations[mode] !== durations[mode])) return;
     setSession(({ timer }) => configure(timer, DEFAULTS));
   }
 
