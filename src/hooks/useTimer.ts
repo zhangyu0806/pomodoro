@@ -3,6 +3,7 @@ import { flushSync } from "react-dom";
 import { createBackup, type Backup, type RestoreResult } from "../backup";
 import { dayKey, recentDays } from "../history";
 import { readStorage, writeStorage, type SaveStatus } from "../storage";
+import { useCompletionNotice } from "./useCompletionNotice";
 import {
   DEFAULTS, MODES, advance, configure, freshTimer, isPaused, newRun, originalDeadline, rawSession, readSession, validMinutes,
   type Mode, type Session, type Timer,
@@ -24,11 +25,12 @@ function settle(saved: Session): Session {
 function savedSession({ durations, timer }: Session) {
   // Older windows compare the serialized timer when a failed pause retries.
   // Keep the observation outside that comparison, alongside the timer.
-  const { observedAt, ...saved } = timer;
+  const { observedAt, completedRun, ...saved } = timer;
   return JSON.stringify({
     durations,
     timer: timer.deadline === null ? { ...saved, runId: undefined } : { ...saved, remainingMs: timer.durationMs },
     observedAt: timer.deadline === null ? undefined : observedAt,
+    completedRun: timer.remainingMs === 0 ? completedRun : undefined,
   });
 }
 
@@ -386,8 +388,14 @@ export function useTimer() {
     };
   }, [deadline, runId, readClock, sync, pageOnly]);
 
+  const isCurrent = useCallback(() => {
+    const raw = readStorage(KEY);
+    return raw === undefined || raw === snapshot;
+  }, [snapshot]);
+  const announce = useCompletionNotice(remainingMs === 0 ? timer.completedRun : undefined, saveStatus, isCurrent);
+
   return {
-    mode, totals, running, paused, durations, switchMode, toggleTimer, setDuration, resetDurations, saveStatus,
+    mode, totals, running, paused, durations, switchMode, toggleTimer, setDuration, resetDurations, saveStatus, announce,
     week, sessionForExport, snapshot, syncSnapshot, checkFileSession, applyBackup,
     recovery, dismissRecovery: () => setRecovery(null),
     nextMode, startNext, discarded, undoDiscard, durationChanged: durations[mode] * 60_000 !== durationMs,

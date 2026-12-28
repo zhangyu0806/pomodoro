@@ -397,6 +397,110 @@ class TimerTest(BrowserTest):
         expect(status).to_have_text("专注")
         expect(self.page).to_have_title("01:00 专注 · 番茄钟")
 
+    @staticmethod
+    def watch_completion(page):
+        page.evaluate("""() => {
+            window.notices = [];
+            window.attend = (visible, focused) => {
+                Object.defineProperty(document, "visibilityState", {
+                    configurable: true, value: visible ? "visible" : "hidden",
+                });
+                document.hasFocus = () => focused;
+                document.dispatchEvent(new Event("visibilitychange"));
+                window.dispatchEvent(new Event(focused ? "focus" : "blur"));
+            };
+            new MutationObserver(records => {
+                const regions = new Set(records.map(({ target }) =>
+                    (target.parentElement && target.nodeType === 3 ? target.parentElement : target)
+                        .closest('[aria-live]')));
+                for (const region of regions) {
+                    if (region?.getAttribute('aria-live') === 'polite' &&
+                        /专注已完成|短休已结束|长休已结束/.test(region.textContent)) {
+                        notices.push(region.textContent);
+                    }
+                }
+            }).observe(document.body, {subtree: true, childList: true, characterData: true});
+        }""")
+
+    def test_only_the_foreground_page_announces_each_finished_round(self):
+        self.page.get_by_role("slider", name="短休时长").press("Home")
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        for page in (self.page, other):
+            self.watch_completion(page)
+        self.click("开始")
+        expect(other.get_by_role("status")).to_have_text("专注中")
+        self.page.evaluate("attend(true, false)")
+        other.evaluate("attend(true, true)")
+        self.clock.fast_forward(60_000)
+        for page in (self.page, other):
+            expect(page.get_by_role("status")).to_have_text("专注已完成")
+            expect(page).to_have_title("专注已完成 · 番茄钟")
+        other.wait_for_function("notices.length === 1", polling=20)
+        self.assertIn("短休", other.evaluate("notices[0]"))
+        self.page.evaluate("attend(true, true)")
+        self.assertEqual(self.page.evaluate("notices"), [])
+        self.click("开始短休")
+        expect(other.get_by_role("status")).to_have_text("短休中")
+        for page in (self.page, other):
+            page.evaluate("attend(false, false)")
+        self.clock.fast_forward(60_000)
+        for page in (self.page, other):
+            expect(page.get_by_role("status")).to_have_text("短休已结束")
+            expect(page).to_have_title("短休已结束 · 番茄钟")
+        self.assertEqual(self.page.evaluate("notices"), [])
+        self.assertEqual(len(other.evaluate("notices")), 1)
+        self.page.evaluate("attend(true, true)")
+        self.page.wait_for_function("notices.length === 1", polling=20)
+        self.assertIn("短休已结束", self.page.evaluate("notices[0]"))
+        for page in (other, self.page):
+            page.evaluate("attend(true, true); dispatchEvent(new Event('pageshow'))")
+        self.check_today(1, 1)
+        self.assertEqual(len(other.evaluate("notices")), 1)
+        self.assertEqual(len(self.page.evaluate("notices")), 1)
+
+    def test_simultaneous_wakeups_claim_one_notice_even_after_a_hidden_reload(self):
+        self.watch_completion(self.page)
+        self.click("开始")
+        self.page.evaluate("attend(false, false)")
+        self.clock.fast_forward(60_000)
+        self.check("00:00", 1)
+        self.assertEqual(self.page.evaluate("notices"), [])
+        other = self.page.context.new_page()
+        for page in (self.page, other):
+            page.add_init_script("document.hasFocus = () => false")
+            page.goto(BASE)
+            self.watch_completion(page)
+            expect(page.get_by_role("status")).to_have_text("专注已完成")
+        for page in (self.page, other):
+            page.evaluate("attend(true, true)")
+        for page in (other, self.page):
+            page.wait_for_function("localStorage.getItem('pomodoro:announced') !== null")
+            page.evaluate("dispatchEvent(new Event('focus'))")
+        notices = self.page.evaluate("notices") + other.evaluate("notices")
+        self.assertEqual(notices, ["专注已完成。可以开始短休。"])
+        self.check_today(1, 1)
+
+    def test_notice_does_not_repeat_after_storage_recovers(self):
+        self.watch_completion(self.page)
+        self.page.evaluate("attend(true, true)")
+        self.click("开始")
+        self.page.evaluate("""() => {
+            const write = Storage.prototype.setItem;
+            window.recover = () => { Storage.prototype.setItem = write; };
+            Storage.prototype.setItem = () => { throw new Error("full"); };
+            indexedDB.open = () => { throw new Error("unavailable"); };
+        }""")
+        self.clock.fast_forward(60_000)
+        self.check("00:00", 1)
+        self.assertEqual(len(self.page.evaluate("notices")), 1)
+        expect(self.page.get_by_role("note")).to_be_visible()
+        self.page.evaluate("recover(); dispatchEvent(new Event('focus'))")
+        expect(self.page.get_by_role("note")).to_have_count(0)
+        self.page.reload()
+        self.check_today(1, 1)
+        expect(self.page.locator('[aria-live=polite]').filter(has_text="专注已完成")).to_have_count(0)
+
     def test_progress_ring_and_controls_on_short_screens(self):
         self.page.set_viewport_size({"width": 320, "height": 568})
         self.page.evaluate("window.scrollTo(0, 0)")

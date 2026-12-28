@@ -179,6 +179,31 @@ class BackupTest(BrowserTest):
         self.assertEqual(session["timer"]["remainingMs"], 40 * 60_000)
         self.check("40:00", 0)
 
+    def test_restore_and_undo_do_not_replay_an_old_completion(self):
+        self.click("开始")
+        self.clock.fast_forward(60_000)
+        self.check("00:00", 1)
+        self.open_backup()
+        raw = self.download()
+        self.assertNotIn("completedRun", json.loads(raw)["session"])
+        self.assertNotIn("completedRun", json.loads(raw)["session"]["timer"])
+        self.click("重来")
+        self.clock.fast_forward(12_789)
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        expect(other.get_by_role("status")).to_have_text("专注中")
+        self.select(raw)
+        self.click("确认恢复")
+        for page in (self.page, other):
+            expect(page.get_by_role("status")).to_have_text("专注已完成")
+            self.assertNotIn("completedRun", page.evaluate("JSON.parse(localStorage.getItem('pomodoro:v1'))"))
+            expect(page.locator('[aria-live=polite]').filter(has_text="专注已完成")).to_have_count(0)
+        self.click("撤销恢复")
+        for page in (self.page, other):
+            expect(page.get_by_role("status")).to_have_text("专注已暂停")
+            expect(page.get_by_role("timer")).to_have_text("00:48")
+        self.assertEqual(json.loads(self.download())["session"]["timer"]["remainingMs"], 47_211)
+
     def test_portable_pause_and_history_without_unrelated_data(self):
         self.page.evaluate("localStorage.setItem('unrelated', 'exclude-this-field')")
         self.click("开始")

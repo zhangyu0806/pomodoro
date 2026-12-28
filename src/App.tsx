@@ -17,7 +17,7 @@ export default function App() {
   const defaultsButton = useFocusFallback(focusDuration);
   const {
     mode, totals, running, paused, deadline, runId, pausedMs, durations, switchMode, toggleTimer, setDuration, remaining, progress,
-    nextMode, startNext, discarded, undoDiscard, resetDurations, durationChanged, hasCustomDurations, week, saveStatus,
+    nextMode, startNext, discarded, undoDiscard, resetDurations, durationChanged, hasCustomDurations, week, saveStatus, announce,
     sessionForExport, snapshot, syncSnapshot, checkFileSession, applyBackup, recovery, dismissRecovery,
   } = useTimer();
   const { rounds } = totals;
@@ -143,8 +143,11 @@ export default function App() {
             <span ref={timerDisplay} role="timer" aria-label={`${name}剩余时间`} aria-live="off" className="type-display tabular-nums">
               {time}
             </span>
-            <span role="status" aria-live="polite" aria-atomic="true" className="type-label text-[var(--color-text-muted)] mt-1">
+            <span role="status" aria-live={finished ? "off" : "polite"} aria-atomic="true" className="type-label text-[var(--color-text-muted)] mt-1">
               {status}
+            </span>
+            <span aria-live="polite" aria-atomic="true" className="sr-only">
+              {finished && announce && `${status}。可以开始${MODE_NAMES[nextMode]}。`}
             </span>
           </div>
         </div>

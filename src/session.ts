@@ -17,6 +17,7 @@ export type Timer = Totals & {
   remainingMs: number;
   deadline: number | null;
   runId?: string;
+  completedRun?: string;
   observedAt?: number;
   recoveredFrom?: number;
   paused?: boolean;
@@ -63,6 +64,9 @@ export function advance(timer: Timer, now: number): Timer {
   if (remainingMs > 0) return { ...timer, remainingMs };
   const finished = {
     ...timer, remainingMs: 0, deadline: null, runId: undefined, observedAt: undefined, recoveredFrom: undefined,
+    // A hidden tab can be discarded before anyone sees the result. Only
+    // the browser save carries this marker, never a portable backup.
+    completedRun: timer.runId || `legacy-${originalDeadline(timer)}`,
   };
   if (timer.mode !== "focus") return finished;
 
@@ -115,8 +119,9 @@ function recoverDeadline(timer: Timer, now: number, checkpoint?: string | null):
 // stored deadline is needed for comparisons. Only readSession validates it.
 export function rawSession(raw: string): Session | null {
   try {
-    const { durations, timer, observedAt } = JSON.parse(raw);
+    const { durations, timer, observedAt, completedRun } = JSON.parse(raw);
     if (timer?.deadline && Number.isSafeInteger(observedAt)) timer.observedAt = observedAt;
+    if (timer?.remainingMs === 0 && typeof completedRun === "string") timer.completedRun = completedRun;
     return { durations, timer };
   } catch {
     return null;
