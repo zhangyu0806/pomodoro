@@ -17,6 +17,7 @@ export type Timer = Totals & {
   remainingMs: number;
   deadline: number | null;
   runId?: string;
+  observedAt?: number;
   recoveredFrom?: number;
   paused?: boolean;
 };
@@ -31,7 +32,7 @@ export function freshTimer(mode: Mode, minutes: number, { rounds, daily, history
 export function newRun(now: number) {
   const runId = Math.random().toString(36).slice(2);
   return (timer: Timer): Timer => ({
-    ...timer, deadline: now + timer.remainingMs, runId, recoveredFrom: undefined, paused: false,
+    ...timer, deadline: now + timer.remainingMs, runId, observedAt: now, recoveredFrom: undefined, paused: false,
   });
 }
 
@@ -60,7 +61,9 @@ export function advance(timer: Timer, now: number): Timer {
   if (timer.deadline === null) return timer;
   const remainingMs = Math.max(0, Math.min(timer.remainingMs, timer.deadline - now));
   if (remainingMs > 0) return { ...timer, remainingMs };
-  const finished = { ...timer, remainingMs: 0, deadline: null, runId: undefined, recoveredFrom: undefined };
+  const finished = {
+    ...timer, remainingMs: 0, deadline: null, runId: undefined, observedAt: undefined, recoveredFrom: undefined,
+  };
   if (timer.mode !== "focus") return finished;
 
   // A tab can reopen days later. Credit the actual deadline and original duration.
@@ -82,19 +85,42 @@ export function validTimer(timer: Timer, now: number) {
 // Across documents the monotonic clock is gone. If the wall clock is now
 // earlier than the last observation of this deadline, resume that remainder.
 function recoverDeadline(timer: Timer, now: number, checkpoint?: string | null): Timer {
-  if (!timer?.deadline || !checkpoint) return timer;
-  try {
-    const { deadline, runId, seen } = JSON.parse(checkpoint);
-    // Older windows sharing this save write only the deadline and seen time.
-    const sameRun = runId === undefined || runId === timer.runId;
-    if (timer.deadline === deadline && sameRun && Number.isSafeInteger(seen) &&
-        now < seen && seen < deadline && validTimer(timer, seen)) {
-      return { ...timer, deadline: now + (deadline - seen), recoveredFrom: originalDeadline(timer) ?? deadline };
+  const deadline = timer?.deadline;
+  if (!deadline) return timer;
+  // The main save also records the start, resume or clock correction. A
+  // separate checkpoint can fail to write or still refer to a previous run.
+  let seen = now;
+  const observe = (at?: number) => {
+    if (at !== undefined && Number.isSafeInteger(at) && at > seen && at < deadline) seen = at;
+  };
+  // This observation was saved atomically with the timer, including a
+  // corrected legacy timer which does not have a run ID yet.
+  observe(timer.observedAt);
+  if (checkpoint) {
+    try {
+      const point = JSON.parse(checkpoint);
+      // Older windows sharing this save write only the deadline and seen time.
+      if (point.deadline === deadline && (point.runId === undefined || point.runId === timer.runId)) {
+        observe(point.seen);
+      }
+    } catch {
+      // A damaged checkpoint must never invalidate the session itself.
     }
-  } catch {
-    // A damaged checkpoint must never invalidate the session itself.
   }
-  return timer;
+  if (seen === now || !validTimer(timer, seen)) return timer;
+  return { ...timer, deadline: now + (deadline - seen), observedAt: now, recoveredFrom: originalDeadline(timer) ?? deadline };
+}
+
+// Parse without applying a checkpoint or normalizing fields. The actual
+// stored deadline is needed for comparisons. Only readSession validates it.
+export function rawSession(raw: string): Session | null {
+  try {
+    const { durations, timer, observedAt } = JSON.parse(raw);
+    if (timer?.deadline && Number.isSafeInteger(observedAt)) timer.observedAt = observedAt;
+    return { durations, timer };
+  } catch {
+    return null;
+  }
 }
 
 // Validate and correct the stored round without crediting a missed deadline.
@@ -103,7 +129,9 @@ export function readSession(raw: string | null, checkpoint?: string | null, corr
   const initial = { durations: DEFAULTS, timer: freshTimer("focus", DEFAULTS.focus) };
   if (!raw) return initial;
   try {
-    const { durations: saved, timer: original }: Session = JSON.parse(raw);
+    const parsed = rawSession(raw);
+    if (!parsed) return initial;
+    const { durations: saved, timer: original } = parsed;
     // Recover independent settings and counts even if the active timer is damaged.
     const durations = { ...DEFAULTS };
     for (const mode of MODES) {

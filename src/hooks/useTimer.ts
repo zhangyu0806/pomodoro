@@ -4,7 +4,7 @@ import { createBackup, type Backup, type RestoreResult } from "../backup";
 import { recentDays } from "../history";
 import { readStorage, writeStorage, type SaveStatus } from "../storage";
 import {
-  DEFAULTS, MODES, advance, configure, freshTimer, isPaused, newRun, originalDeadline, readSession, validMinutes,
+  DEFAULTS, MODES, advance, configure, freshTimer, isPaused, newRun, originalDeadline, rawSession, readSession, validMinutes,
   type Mode, type Session, type Timer,
 } from "../session";
 
@@ -22,9 +22,13 @@ function settle(saved: Session): Session {
 // Only running timers need a shared run ID. A failed pause keeps its source
 // in memory for conflict resolution, out of the saved pause and backup.
 function savedSession({ durations, timer }: Session) {
+  // Older windows compare the serialized timer when a failed pause retries.
+  // Keep the observation outside that comparison, alongside the timer.
+  const { observedAt, ...saved } = timer;
   return JSON.stringify({
     durations,
-    timer: timer.deadline === null ? { ...timer, runId: undefined } : { ...timer, remainingMs: timer.durationMs },
+    timer: timer.deadline === null ? { ...saved, runId: undefined } : { ...saved, remainingMs: timer.durationMs },
+    observedAt: timer.deadline === null ? undefined : observedAt,
   });
 }
 
@@ -37,22 +41,20 @@ function keepPendingPause(previous: string | null, pending: string | null, lates
 
   // Compare with the actual save, before today's clock or checkpoint can
   // reinterpret its deadline. Only a proven correction may change that time.
-  let base: Session;
-  try {
-    base = JSON.parse(previous);
-  } catch {
-    return null;
-  }
-  const before = base?.timer;
+  const base = rawSession(previous);
+  if (!base) return null;
+  const before = base.timer;
   if (!before?.deadline || before.runId !== runId ||
       !MODES.every((mode) => validMinutes(base.durations?.[mode]))) return null;
   const corrected = latest.timer.recoveredFrom === originalDeadline(before) && latest.timer.deadline < before.deadline;
-  const comparable = corrected
-    ? { ...latest.timer, deadline: before.deadline, recoveredFrom: before.recoveredFrom }
-    : latest.timer;
+  const comparable = { ...latest.timer, observedAt: before.observedAt };
+  if (corrected) {
+    comparable.deadline = before.deadline;
+    comparable.recoveredFrom = before.recoveredFrom;
+  }
   if (savedSession({ durations: base.durations, timer: comparable }) !== previous) return null;
   const paused = {
-    ...latest.timer, remainingMs: local.timer.remainingMs, deadline: null, recoveredFrom: undefined, paused: true,
+    ...latest.timer, remainingMs: local.timer.remainingMs, deadline: null, observedAt: undefined, recoveredFrom: undefined, paused: true,
   };
   if (savedSession({ ...local, timer: paused }) !== pending) return null;
   const durations = { ...latest.durations };
@@ -86,7 +88,7 @@ function trackDeadline(
       // or another tab may already have resumed it from the last checkpoint.
       if (deadline !== null && target !== null && target < deadline &&
           timer.deadline !== null && timer.deadline > target && sameRound(timer)) {
-        return { ...timer, deadline: target, recoveredFrom: original ?? deadline };
+        return { ...timer, deadline: target, observedAt: now, recoveredFrom: original ?? deadline };
       }
       return timer;
     };
@@ -301,7 +303,7 @@ export function useTimer() {
       if (timer.deadline !== null) {
         const next = update(timer);
         return { durations, timer: {
-          ...next, deadline: null, recoveredFrom: undefined, paused: next.remainingMs > 0,
+          ...next, deadline: null, observedAt: undefined, recoveredFrom: undefined, paused: next.remainingMs > 0,
         } };
       }
       const next = timer.remainingMs === 0
@@ -335,8 +337,14 @@ export function useTimer() {
       const left = schedule(now, target);
       if ((event || left <= 0 || target !== deadline) && sync(clock)) return;
       if (deadline === null) return;
-      if (!pageOnly && event === "checkpoint" && target === deadline && left > 0 && stored.current === readStorage(KEY)) {
-        writeStorage(CHECKPOINT, JSON.stringify({ deadline, runId, seen: now }));
+      if (!pageOnly && event === "checkpoint" && target === deadline && left > 0) {
+        // Failed settings can coexist with this run. A failed new start must
+        // leave the last observation of the browser's actual run intact.
+        const raw = readStorage(KEY);
+        const saved = raw && raw === stored.current ? rawSession(raw)?.timer : null;
+        if (saved?.deadline === deadline && clock.sameRound(saved)) {
+          writeStorage(CHECKPOINT, JSON.stringify({ deadline, runId, seen: now }));
+        }
       }
       setSession((state) => state.timer.deadline === deadline && state.timer.runId === runId
         ? { ...state, timer: update(state.timer) }

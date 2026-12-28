@@ -1338,6 +1338,108 @@ class TimerTest(BrowserTest):
         expect(other.get_by_role("timer")).to_have_text("00:50")
         self.check("00:50", 0)
 
+    def resume_without_checkpoint(self, mode, rewind):
+        self.click(mode)
+        self.page.get_by_role("slider", name=mode + "时长").press("Home")
+        self.click("开始")
+        self.clock.fast_forward(23_456)
+        self.click("暂停")
+        self.clock.fast_forward(4_100)
+        self.page.evaluate("""() => {
+            const set = Storage.prototype.setItem;
+            Storage.prototype.setItem = function(key, value) {
+                if (key === 'pomodoro:checkpoint') throw new DOMException('full', 'QuotaExceededError');
+                return set.call(this, key, value);
+            };
+        }""")
+        self.click("继续")
+        self.clock.fast_forward(8_978)
+        self.page.goto("about:blank")
+        self.rewind_clock(rewind)
+        self.page.goto(BASE)
+        expect(self.page.get_by_role("status")).to_have_text(mode + "中")
+        self.check("00:37", 0)
+        self.clock.fast_forward(36_543)
+        self.check("00:01", 0)
+        self.clock.fast_forward(1)
+        self.page.reload()
+        self.check("00:00", 1 if mode == "专注" else 0)
+
+    def test_missing_checkpoint_does_not_restore_more_than_the_resumed_time(self):
+        self.resume_without_checkpoint("专注", 30)
+
+    def test_missing_checkpoint_does_not_reset_a_break_after_large_rollback(self):
+        self.resume_without_checkpoint("短休", 60)
+
+    def test_clock_observation_does_not_change_legacy_pause_identity(self):
+        self.click("开始")
+        before = self.page.evaluate("JSON.parse(localStorage.getItem('pomodoro:v1')).timer")
+        self.clock.fast_forward(12_789)
+        self.rewind_clock()
+        self.page.evaluate("window.dispatchEvent(new Event('focus'))")
+        corrected = self.page.evaluate("JSON.parse(localStorage.getItem('pomodoro:v1')).timer")
+        self.assertEqual(corrected["deadline"], before["deadline"] - 30_000)
+        # An older window matches a pending pause by reversing only the
+        # correction and comparing the serialized running timer.
+        corrected["deadline"] = corrected.pop("recoveredFrom")
+        self.assertEqual(list(corrected.items()), list(before.items()))
+
+    def test_damaged_checkpoint_after_second_rollback_keeps_last_correction(self):
+        self.click("开始")
+        self.clock.fast_forward(12_789)
+        self.rewind_clock()
+        self.page.evaluate("dispatchEvent(new Event('focus'))")
+        self.check("00:48", 0)
+        self.page.goto("about:blank")
+        self.rewind_clock()
+        self.page.add_init_script("localStorage.setItem('pomodoro:checkpoint', '{invalid')")
+        self.page.goto(BASE)
+        expect(self.page.get_by_role("status")).to_have_text("专注中")
+        self.click("暂停")
+        saved = self.page.evaluate("JSON.parse(localStorage.getItem('pomodoro:v1')).timer")
+        self.assertEqual(saved["remainingMs"], 47_211)
+        self.assertNotIn("observedAt", saved)
+        self.assertNotIn("recoveredFrom", saved)
+        self.assertNotIn("observedAt", self.page.evaluate("JSON.parse(localStorage.getItem('pomodoro:v1'))"))
+
+    def test_unsaved_break_cannot_overwrite_the_saved_focus_checkpoint(self):
+        self.click("开始")
+        self.clock.fast_forward(20_345)
+        self.page.evaluate("window.dispatchEvent(new Event('pagehide'))")
+        original = self.page.evaluate("localStorage.getItem('pomodoro:checkpoint')")
+        self.block_timer_writes()
+        self.click("短休")
+        self.click("开始")
+        self.clock.fast_forward(4_321)
+        expect(self.page.get_by_role("status")).to_have_text("短休中")
+        expect(self.page.get_by_role("note")).to_be_visible()
+        self.page.evaluate("window.dispatchEvent(new Event('pagehide'))")
+        self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:checkpoint')"), original)
+        self.page.goto("about:blank")
+        self.rewind_clock()
+        self.page.goto(BASE)
+        expect(self.page.get_by_role("status")).to_have_text("专注中")
+        self.clock.fast_forward(39_654)
+        self.check("00:01", 0)
+        self.clock.fast_forward(1)
+        self.check_today(1, 1)
+
+    def test_unsaved_settings_still_allow_the_current_round_to_checkpoint(self):
+        self.click("开始")
+        self.clock.fast_forward(20_345)
+        self.block_timer_writes()
+        self.page.get_by_role("slider", name="短休时长").press("ArrowRight")
+        expect(self.page.get_by_role("note")).to_be_visible()
+        self.clock.fast_forward(4_321)
+        self.page.goto("about:blank")
+        self.rewind_clock()
+        self.page.goto(BASE)
+        expect(self.page.get_by_role("status")).to_have_text("专注中")
+        self.click("暂停")
+        saved = self.page.evaluate("JSON.parse(localStorage.getItem('pomodoro:v1'))")
+        self.assertEqual(saved["timer"]["remainingMs"], 35_334)
+        self.assertEqual(saved["durations"]["short"], 5)
+
     def test_corrupt_checkpoint_does_not_affect_recovery_or_cause_tick_writes(self):
         self.click("开始")
         self.clock.fast_forward(10_000)
@@ -1864,6 +1966,37 @@ class TimerTest(BrowserTest):
         self.click("继续")
         self.clock.fast_forward(47_211)
         self.check_today(1, 1)
+
+    def test_corrected_legacy_timer_keeps_a_later_unsaved_pause_across_reopen(self):
+        self.click("开始")
+        self.page.goto("about:blank")
+        self.page.add_init_script("""for (const key of ['pomodoro:v1', 'pomodoro:checkpoint']) {
+            const saved = JSON.parse(localStorage.getItem(key));
+            delete saved.observedAt;
+            delete (saved.timer || saved).runId;
+            localStorage.setItem(key, JSON.stringify(saved));
+        }""")
+        self.page.goto(BASE)
+        self.clock.fast_forward(8_057)
+        self.rewind_clock()
+        self.page.evaluate("window.dispatchEvent(new Event('focus'))")
+        self.clock.fast_forward(4_732)
+        corrected = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
+        self.block_timer_writes()
+        self.click("暂停")
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        expect(other.get_by_role("status")).to_have_text("专注中")
+        self.assertEqual(other.evaluate("localStorage.getItem('pomodoro:v1')"), corrected)
+        other.get_by_role("slider", name="短休时长").press("ArrowRight")
+        other.close()
+        self.clock.fast_forward(61_000)
+        self.page.evaluate("restoreWrites()")
+        expect(self.page.get_by_role("status")).to_have_text("专注已暂停")
+        stored = self.page.evaluate("JSON.parse(localStorage.getItem('pomodoro:v1'))")
+        self.assertEqual(stored["timer"]["remainingMs"], 47_211)
+        self.assertEqual(stored["timer"]["rounds"], 0)
+        self.assertEqual(stored["durations"]["short"], 6)
 
     def test_legacy_window_can_checkpoint_a_new_running_round(self):
         self.click("开始")
