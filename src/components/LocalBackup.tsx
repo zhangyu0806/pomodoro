@@ -23,6 +23,12 @@ interface Props {
 type Transfer = { kind: "download" | "copy"; text: string; fromRecovery: boolean } | { kind: "paste" };
 const textArea = "w-full min-w-0 p-2 type-mono bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[var(--radius-input)]";
 
+function backupControlDuringEdit(target: EventTarget) {
+  if (document.activeElement?.matches("input[type=number]") && target instanceof Element) {
+    return target.closest<HTMLElement>("button, summary");
+  }
+}
+
 export function LocalBackup({
   totals, week, saveStatus, sessionForExport, snapshot, reviewSnapshot, applyBackup, recovery, dismissRecovery,
 }: Props) {
@@ -133,6 +139,12 @@ export function LocalBackup({
   return (
     <details
       className="w-full compact:col-span-2 mt-r3 pt-r2 border-t border-[var(--color-border)] type-body-sm"
+      // Blurring a minute field can move this panel when a save warning changes.
+      // Commit after release, before the clicked action reads the new settings.
+      onMouseDown={(event) => {
+        if (event.button === 0 && backupControlDuringEdit(event.target)) event.preventDefault();
+      }}
+      onClickCapture={(event) => backupControlDuringEdit(event.target)?.focus({ preventScroll: true })}
       onKeyDown={(event) => {
         // Confirm and undo return focus to the file picker while Enter can still be held.
         if (event.key === "Enter" && event.repeat && event.target instanceof HTMLButtonElement) {

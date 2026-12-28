@@ -98,6 +98,32 @@ class BackupTest(BrowserTest):
             self.click("选择备份")
         self.check("24:59", 0)
 
+    def test_minute_edit_can_open_and_export_as_storage_availability_changes(self):
+        # A tall window cannot scroll to compensate when the warning appears.
+        self.page.set_viewport_size({"width": 1200, "height": 1600})
+        self.click("开始")
+        self.clock.fast_forward(12_789)
+        self.page.evaluate("""() => {
+            const write = Storage.prototype.setItem;
+            window.full = true;
+            Storage.prototype.setItem = function(key, value) {
+                if (window.full && key === 'pomodoro:v1') throw new DOMException('full', 'QuotaExceededError');
+                return write.call(this, key, value);
+            };
+        }""")
+        field = self.page.get_by_role("spinbutton", name="专注分钟数")
+        field.fill("33")
+        self.open_backup()
+        expect(self.page.get_by_role("note")).to_be_visible()
+        expect(self.page.get_by_role("button", name="导出备份")).to_be_visible()
+        self.page.evaluate("window.full = false")
+        field.fill("34")
+        session = json.loads(self.download())["session"]
+        expect(self.page.get_by_role("note")).to_have_count(0)
+        self.assertEqual(session["durations"]["focus"], 34)
+        self.assertEqual(session["timer"]["remainingMs"], 47_211)
+        self.check("00:48", 0)
+
     def test_large_text_edits_keep_backup_controls_under_the_pointer(self):
         self.page.set_viewport_size({"width": 320, "height": 568})
         self.page.evaluate("document.documentElement.style.fontSize = '32px'")

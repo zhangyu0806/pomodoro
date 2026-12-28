@@ -4,10 +4,11 @@ import { flushSync } from "react-dom";
 interface Props {
   label: string;
   minutes: number;
+  describedBy?: string;
   onCommit: (minutes: number) => void;
 }
 
-export function MinuteInput({ label, minutes, onCommit }: Props) {
+export function MinuteInput({ label, minutes, describedBy, onCommit }: Props) {
   const [draft, setDraft] = useState<string | null>(null);
   const firstPress = useRef<{ x: number; y: number } | null>(null);
   // Reset stale drafts before the field can accept input. A passive effect
@@ -23,6 +24,7 @@ export function MinuteInput({ label, minutes, onCommit }: Props) {
         max={60}
         required
         aria-label={`${label}分钟数`}
+        aria-describedby={describedBy}
         value={draft ?? minutes}
         onPointerDown={(event) => {
           firstPress.current = event.button === 0 && document.activeElement !== event.currentTarget

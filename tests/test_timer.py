@@ -586,6 +586,11 @@ class TimerTest(BrowserTest):
         self.page.reload()
         self.check("00:40", 0)
         expect(self.page.get_by_text("下轮专注 2 分钟")).to_be_visible()
+        slider = self.page.get_by_role("slider", name="专注时长")
+        field = self.page.get_by_role("spinbutton", name="专注分钟数")
+        for control in (slider, field):
+            expect(control).to_have_accessible_description("下轮专注 2 分钟")
+        expect(self.page.get_by_role("spinbutton", name="短休分钟数")).to_have_accessible_description("")
         self.click("继续")
         self.clock.fast_forward(40_000)
         self.check("00:00", 1)
@@ -595,6 +600,8 @@ class TimerTest(BrowserTest):
         self.click("重来")
         self.check("03:00", 1)
         expect(self.page.get_by_text("下轮专注 3 分钟")).to_have_count(0)
+        for control in (slider, field):
+            expect(control).to_have_accessible_description("")
 
     def test_restore_default_durations_preserves_active_round(self):
         sliders = self.page.get_by_role("slider")

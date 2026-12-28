@@ -6,7 +6,7 @@ import { MinuteInput } from "./components/MinuteInput";
 import { useFocusFallback } from "./hooks/useFocusFallback";
 import { usePreset } from "./hooks/usePreset";
 import { useTimer } from "./hooks/useTimer";
-import { formatTime, MODES, MODE_NAMES } from "./session";
+import { formatTime, MODES, MODE_NAMES, type Mode } from "./session";
 
 export default function App() {
   const { toggleTheme, theme, syncPreferences } = usePreset();
@@ -28,6 +28,7 @@ export default function App() {
     : running ? `${name}中` : paused ? `${name}已暂停` : name;
   const action = running ? "暂停" : paused ? "继续" : finished ? `开始${MODE_NAMES[nextMode]}` : "开始";
   const title = finished ? status : `${time} ${status}`;
+  const durationHint = (m: Mode) => mode === m && durationChanged ? "next-duration" : undefined;
 
   // Space and pointer clicks activate on release. Keep focus on the same
   // button, but never turn a held Pause into Start break or Undo into Reset.
@@ -208,11 +209,12 @@ export default function App() {
                 value={durations[m]}
                 aria-label={`${MODE_NAMES[m]}时长`}
                 aria-valuetext={`${durations[m]} 分钟`}
-                aria-describedby={mode === m && durationChanged ? "next-duration" : undefined}
+                aria-describedby={durationHint(m)}
                 onChange={(e) => setDuration(m, Number(e.target.value))}
                 className="min-w-0 flex-1 accent-[var(--color-accent)]"
               />
-              <MinuteInput label={MODE_NAMES[m]} minutes={durations[m]} onCommit={(minutes) => setDuration(m, minutes)} />
+              <MinuteInput label={MODE_NAMES[m]} minutes={durations[m]} describedBy={durationHint(m)}
+                onCommit={(minutes) => setDuration(m, minutes)} />
             </div>
           ))}
         </div>
