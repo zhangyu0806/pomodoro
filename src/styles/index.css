@@ -20,6 +20,15 @@
   }
 }
 
+/* Leave room for the arc when enlarged text fills a small clock. The
+   upper and lower labels sit on shorter chords than the digits. */
+.timer-ring .type-display {
+  font-size: min(var(--text-4xl), 28cqw);
+}
+.timer-ring .type-label {
+  font-size: min(var(--text-xs), 7.75cqw);
+}
+
 .completion-return[data-tight] > button {
   min-height: 24px;
   padding-block: 0;

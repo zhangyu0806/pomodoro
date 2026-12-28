@@ -137,8 +137,10 @@ export function useTimer() {
   const week = useMemo(() => recentDays(today, totals), [today, totals]);
   const running = deadline !== null;
   const paused = isPaused(timer);
+  // Completed focus rounds have already been credited, including after a reload.
+  const focusRound = remainingMs === 0 ? rounds : rounds + 1;
   const nextMode: Mode = mode !== "focus" ? "focus"
-    : rounds % LONG_BREAK_INTERVAL === 0 ? "long" : "short";
+    : focusRound % LONG_BREAK_INTERVAL === 0 ? "long" : "short";
 
   // A suspended tab may wake before its storage events arrive.
   const sync = useCallback((clock = readClock()): Session | null => {
@@ -275,11 +277,15 @@ export function useTimer() {
 
   // Read shared changes before queuing an action. Updated settings can coexist
   // with it, but a stale Pause must never resume a pause or stop a new round.
-  function syncTimerAction() {
+  function syncTimerAction(start?: Mode) {
     const clock = readClock();
-    const latest = sync(clock)?.timer;
-    return !latest || (clock.sameRound(latest) &&
-      (running || (latest.remainingMs === remainingMs && isPaused(latest) === paused)));
+    const received = sync(clock);
+    if (!received) return true;
+    // The window may not have received the setting shown by the other tab.
+    if (start && received.durations[start] !== durations[start]) return false;
+    const latest = received.timer;
+    return clock.sameRound(latest) &&
+      (running || (latest.remainingMs === remainingMs && isPaused(latest) === paused));
   }
 
   function switchMode(next: Mode) {
@@ -304,8 +310,14 @@ export function useTimer() {
     return true;
   }
 
+  // Keep one-press starts for edits made before the press. Refresh the
+  // proposal now so a later change during the press can be distinguished.
+  function reviewMinutes(start: Mode) {
+    return (sync()?.durations ?? durations)[start];
+  }
+
   function startNext() {
-    if (!syncTimerAction()) return;
+    if (!syncTimerAction(nextMode)) return;
     const start = newRun(Date.now());
     setSession((state) => {
       if (state.timer.remainingMs !== 0) return state;
@@ -328,7 +340,7 @@ export function useTimer() {
   }
 
   function toggleTimer() {
-    if (!syncTimerAction()) return;
+    if (!syncTimerAction(running || paused ? undefined : mode)) return;
     const { now, update } = readClock();
     const start = newRun(now);
     setSession(({ timer, durations }) => {
@@ -424,7 +436,7 @@ export function useTimer() {
 
   return {
     mode, totals, running, paused, durations, switchMode, toggleTimer, setDuration, resetDurations, saveStatus, announce,
-    week, sessionForExport, snapshot, syncSnapshot, checkFileSession, applyBackup,
+    week, sessionForExport, snapshot, syncSnapshot, checkFileSession, applyBackup, reviewMinutes,
     recovery, dismissRecovery: () => {
       if (pending.current) pending.current.hasRecovery = false;
       setRecovery(null);

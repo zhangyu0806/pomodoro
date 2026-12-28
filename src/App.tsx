@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, type HTMLAttributes } from "react";
+import { flushSync } from "react-dom";
 import { Button } from "./components/Button";
 import { CompletionReturn } from "./components/CompletionReturn";
 import { FocusHistory } from "./components/FocusHistory";
@@ -10,13 +11,14 @@ import { usePreset } from "./hooks/usePreset";
 import { useTimer } from "./hooks/useTimer";
 import { formatTime, MODES, MODE_NAMES, type Mode } from "./session";
 
+const hintStyle = "type-label [--tracking-wide:var(--tracking-normal)] tabular-nums text-[var(--color-text-muted)] text-center";
+
 function FinishTime({ deadline, today }: { deadline: number; today: string }) {
   const end = new Date(deadline);
   const hours = String(end.getHours()).padStart(2, "0");
   const minutes = String(end.getMinutes()).padStart(2, "0");
   return (
-    <time id="finish-time" dateTime={end.toISOString()}
-      className="type-label [--tracking-wide:var(--tracking-normal)] tabular-nums text-[var(--color-text-muted)] mb-1 narrow:mb-0">
+    <time id="finish-time" dateTime={end.toISOString()} className={hintStyle}>
       {dayKey(end) === today ? "" : "明天"}约 {hours}:{minutes} 结束
     </time>
   );
@@ -33,7 +35,7 @@ export default function App() {
   const {
     mode, totals, running, paused, deadline, runId, pausedMs, durations, switchMode, toggleTimer, setDuration, remaining, progress,
     nextMode, startNext, discarded, undoDiscard, resetDurations, durationChanged, hasCustomDurations, week, saveStatus, announce,
-    sessionForExport, snapshot, syncSnapshot, checkFileSession, applyBackup, recovery, dismissRecovery,
+    sessionForExport, snapshot, syncSnapshot, checkFileSession, applyBackup, recovery, dismissRecovery, reviewMinutes,
   } = useTimer();
   const { rounds } = totals;
   const time = formatTime(remaining);
@@ -48,30 +50,40 @@ export default function App() {
 
   // Space and pointer clicks activate on release. Keep focus on the same
   // button, but never turn a held Pause into Start break or Undo into Reset.
-  const press = useRef<{ target: EventTarget; pointer: boolean; stale?: boolean } | null>(null);
+  const press = useRef<{
+    target: HTMLButtonElement; pointer: boolean; stale?: boolean; start?: Mode; minutes?: number;
+  } | null>(null);
   useLayoutEffect(() => {
-    // Blurring a minute input can dismiss Undo while Start is being pressed.
-    // Only a change to the round itself should invalidate that press.
     if (press.current) press.current.stale = true;
   }, [mode, action, rounds, deadline, runId, pausedMs]);
-  const timerControls: HTMLAttributes<HTMLDivElement> = {
-    onPointerDown(event) {
-      if (event.button === 0) press.current = { target: event.target, pointer: true };
-    },
-    onPointerCancel() { press.current = null; },
-    onKeyDown(event) {
-      if (event.key !== " " && event.key !== "Enter") return;
-      if (event.repeat) event.preventDefault();
-      else press.current = { target: event.target, pointer: false };
-    },
-    onClickCapture(event) {
-      const held = press.current;
-      press.current = null;
-      if (held?.stale && held.target === event.target && held.pointer === (event.detail > 0)) {
-        event.stopPropagation();
-      }
-    },
-  };
+  function control(start?: Mode): HTMLAttributes<HTMLButtonElement> {
+    // A different window can change the proposed duration without
+    // changing the label. Pause and Resume do not use that setting.
+    const remember = (target: HTMLButtonElement, pointer: boolean) => {
+      const minutes = start && (finished ? reviewMinutes(start) : durations[start]);
+      press.current = { target, pointer, start, minutes };
+    };
+    return {
+      onPointerDown(event) {
+        if (event.button === 0) remember(event.currentTarget, true);
+      },
+      onPointerCancel() { press.current = null; },
+      onKeyDown(event) {
+        if (event.key !== " " && event.key !== "Enter") return;
+        if (event.repeat) return event.preventDefault();
+        // Firefox can dispatch the Enter click before React renders the
+        // setting just read on keydown. Space waits for keyup.
+        if (event.key === "Enter" && finished && start) flushSync(() => remember(event.currentTarget, false));
+        else remember(event.currentTarget, false);
+      },
+      onClickCapture(event) {
+        const held = press.current;
+        press.current = null;
+        if (held?.target !== event.currentTarget || held.pointer !== (event.detail > 0)) return;
+        if (held.stale || (start && held.minutes !== durations[start])) event.stopPropagation();
+      },
+    };
+  }
 
   function reviewLocalData() {
     syncPreferences();
@@ -133,10 +145,11 @@ export default function App() {
       </header>
 
       <main className="max-w-[34rem] mx-auto px-6 narrow:px-2 py-section-md [@media(max-height:42rem)]:py-r3 narrow:py-r2 flex flex-col items-center compact:grid compact:grid-cols-[12rem_1fr] compact:gap-x-r3 compact:justify-items-center">
-        <div {...timerControls} className="flex border-[1.5px] border-[var(--color-border)] rounded-[var(--radius-button)] overflow-hidden mb-8 [@media(min-height:36rem)]:mb-section-sm narrow:mb-r2 compact:mb-0">
+        <div className="flex border-[1.5px] border-[var(--color-border)] rounded-[var(--radius-button)] overflow-hidden mb-8 [@media(min-height:36rem)]:mb-section-sm narrow:mb-r2 compact:mb-0">
           {MODES.map((m) => (
             <button
               key={m}
+              {...control()}
               onClick={() => { if (mode !== m) switchMode(m); }}
               aria-pressed={mode === m}
               className={
@@ -152,18 +165,22 @@ export default function App() {
         </div>
 
         <div
-          className="timer-ring relative grid place-items-center w-[clamp(10rem,46svh,16rem)] max-w-full aspect-square rounded-[var(--radius-full)] mb-section-sm [@media(max-height:42rem)]:mb-r3 narrow:mb-r2 compact:row-[1/4] compact:col-start-1 compact:w-48 compact:[--text-4xl:var(--text-3xl)]"
+          className="timer-ring @container relative grid place-items-center w-[clamp(10rem,46svh,16rem)] max-w-full aspect-square rounded-[var(--radius-full)] mb-section-sm [@media(max-height:42rem)]:mb-r3 narrow:mb-r2 compact:row-[1/4] compact:col-start-1 compact:w-48 compact:[--text-4xl:var(--text-3xl)]"
           style={{
             background: `conic-gradient(var(--color-accent) ${progress * 360}deg, var(--color-surface-raised, var(--color-border)) 0deg)`,
           }}
         >
-          <div ref={timerDisplay} className="grid content-center place-items-center size-[87.5%] rounded-[var(--radius-full)] bg-[var(--color-surface)]">
-            {deadline !== null && <FinishTime deadline={deadline} today={week[0].day} />}
+          <div ref={timerDisplay} className="grid content-center place-items-center gap-y-px @min-[12rem]:gap-y-1 size-[87.5%] rounded-[var(--radius-full)] bg-[var(--color-surface)]">
+            {deadline !== null ? <FinishTime deadline={deadline} today={week[0].day} /> : (
+              <span id="next-step" className={hintStyle}>
+                {finished ? "建议" : "随后可"}{MODE_NAMES[nextMode]} {durations[nextMode]} 分钟
+              </span>
+            )}
             <span role="timer" aria-label={`${name}剩余时间`} aria-describedby={finishHint}
               aria-live="off" className="type-display tabular-nums">
               {time}
             </span>
-            <span ref={statusLabel} role="status" aria-live={finished ? "off" : "polite"} aria-atomic="true" className="type-label text-[var(--color-text-muted)] mt-1 narrow:mt-0">
+            <span ref={statusLabel} role="status" aria-live={finished ? "off" : "polite"} aria-atomic="true" className="type-label text-[var(--color-text-muted)]">
               {status}
             </span>
             <span aria-live="polite" aria-atomic="true" className="sr-only">
@@ -173,16 +190,18 @@ export default function App() {
         </div>
 
         {/* Keep the extra Replay button from pushing focused fields down a row at large text sizes. */}
-        <div {...timerControls} className="flex flex-wrap justify-center gap-3 mb-4 compact:mb-0 narrow:gap-x-1 narrow:[&>button]:px-[4px]">
-          <Button ref={primaryAction} variant="cta" className="scroll-my-2" aria-describedby={finishHint} onClick={() => handleTimer()}>
+        <div className="flex flex-wrap justify-center gap-3 mb-4 compact:mb-0 narrow:gap-x-1 narrow:[&>button]:px-[4px]">
+          <Button {...control(running || paused ? undefined : finished ? nextMode : mode)}
+            ref={primaryAction} variant="cta" className="scroll-my-2" aria-describedby={finishHint ?? "next-step"} onClick={() => handleTimer()}>
             {action}
           </Button>
           {finished && (
-            <Button ref={replayButton} variant="ghost" onClick={() => handleTimer(true)}>
+            <Button {...control(mode)} ref={replayButton} variant="ghost" onClick={() => handleTimer(true)}>
               重来
             </Button>
           )}
           <Button
+            {...control()}
             variant="ghost"
             title={discarded ? `找回${MODE_NAMES[discarded.mode]} ${formatTime(Math.ceil(discarded.remainingMs / 1000))}，保持暂停` : undefined}
             onClick={() => {
@@ -238,7 +257,12 @@ export default function App() {
                 className="min-w-0 flex-1 accent-[var(--color-accent)]"
               />
               <MinuteInput label={MODE_NAMES[m]} minutes={durations[m]} describedBy={durationHint(m)}
-                onCommit={(minutes) => setDuration(m, minutes)} />
+                onCommit={(minutes) => {
+                  // Tapping Start from the minute field commits this local edit on blur.
+                  const held = press.current;
+                  if (held?.pointer && held.start === m) held.minutes = minutes;
+                  setDuration(m, minutes);
+                }} />
             </div>
           ))}
         </div>

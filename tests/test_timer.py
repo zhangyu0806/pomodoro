@@ -1517,6 +1517,94 @@ class TimerTest(BrowserTest):
         self.clock.fast_forward(59_000)
         self.check("00:00", 2)
 
+    def test_next_step_uses_the_cumulative_round_through_midnight_and_reload(self):
+        self.page.get_by_role("slider", name="短休时长").press("Home")
+        plan = self.page.locator("#next-step")
+        expect(plan).to_have_text("随后可短休 1 分钟")
+        self.click("开始")
+        for count in range(1, 4):
+            expect(plan).to_have_count(0)
+            self.clock.fast_forward(60_000)
+            self.check("00:00", count)
+            expect(plan).to_have_text("建议短休 1 分钟")
+            self.click("开始短休")
+            self.clock.fast_forward(60_000)
+            expect(plan).to_have_text("建议专注 1 分钟")
+            if count < 3:
+                self.click("开始专注")
+
+        self.clock.set_system_time(datetime(2026, 1, 1, 15, 59, 38, tzinfo=timezone.utc))
+        self.click("开始专注")
+        self.clock.fast_forward(12_000)
+        self.click("暂停")
+        self.clock.fast_forward(15_000)
+        self.page.reload()
+        self.check("00:48", 3)
+        self.check_today(0, 0)
+        expect(plan).to_have_text("随后可长休 15 分钟")
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        other.get_by_role("slider", name="长休时长").press("End")
+        resume = self.page.get_by_role("button", name="继续")
+        expect(resume).to_have_accessible_description("随后可长休 60 分钟")
+        resume.press("Space")
+        expect(plan).to_have_count(0)
+        expect(self.page.locator("#finish-time")).to_be_visible()
+        self.clock.fast_forward(48_000)
+        self.check("00:00", 4)
+        self.check_today(1, 1)
+        expect(plan).to_have_text("建议长休 60 分钟")
+        start_break = self.page.get_by_role("button", name="开始长休")
+        other.get_by_role("slider", name="长休时长").press("ArrowLeft")
+        expect(start_break).to_have_accessible_description("建议长休 59 分钟")
+        start_break.press("Enter")
+        self.check("59:00", 4)
+        expect(plan).to_have_count(0)
+        self.click("暂停")
+        expect(plan).to_have_text("随后可专注 1 分钟")
+
+    def test_next_step_tracks_mode_switch_undo_and_default_durations(self):
+        self.page.set_viewport_size({"width": 280, "height": 480})
+        plan = self.page.locator("#next-step")
+        expect(self.page.get_by_role("button", name="开始", exact=True)).to_have_accessible_description("随后可短休 5 分钟")
+        self.click("开始")
+        self.clock.fast_forward(5_000)
+        self.click("长休")
+        expect(plan).to_have_text("随后可专注 1 分钟")
+        self.click("撤销切换")
+        self.check("00:55", 0)
+        expect(plan).to_have_text("随后可短休 5 分钟")
+        self.page.get_by_role("slider", name="短休时长").press("End")
+        expect(plan).to_have_text("随后可短休 60 分钟")
+        self.click("恢复默认时长")
+        expect(plan).to_have_text("随后可短休 5 分钟")
+        self.check("00:55", 0)
+        self.click("重置")
+        self.check("25:00", 0)
+        self.click("短休")
+        expect(plan).to_have_text("随后可专注 25 分钟")
+        expect(plan).to_be_in_viewport(ratio=1)
+        self.assertEqual(self.page.evaluate("document.documentElement.scrollWidth"), 280)
+
+    def test_next_step_stays_inside_the_progress_arc_with_large_text(self):
+        self.page.get_by_role("slider", name="短休时长").press("End")
+        plan = self.page.locator("#next-step")
+        expect(plan).to_have_text("随后可短休 60 分钟")
+        for width, height, size in ((320, 568, 200), (480, 260, 100), (568, 320, 100), (640, 360, 125)):
+            self.page.set_viewport_size({"width": width, "height": height})
+            self.page.evaluate("s => document.documentElement.style.fontSize = s + '%'", size)
+            inside = plan.evaluate("""node => {
+                const face = node.parentElement.getBoundingClientRect();
+                const radius = face.width / 2;
+                const label = node.getBoundingClientRect();
+                const digits = node.parentElement.querySelector('[role=timer]').getBoundingClientRect();
+                return label.height <= parseFloat(getComputedStyle(node).lineHeight) + 1 &&
+                    label.bottom <= digits.top && [label, digits].every(box =>
+                        [box.left, box.right].every(x => [box.top, box.bottom].every(y =>
+                            Math.hypot(x - face.left - radius, y - face.top - radius) <= radius)));
+            }""")
+            self.assertTrue(inside, (width, height, size))
+
     def test_one_click_cycle_waits_for_user_and_offers_every_fourth_long_break(self):
         self.page.get_by_role("slider").nth(1).press("Home")
         self.page.get_by_role("slider").nth(2).press("Home")
@@ -1849,6 +1937,97 @@ class TimerTest(BrowserTest):
         self.page.keyboard.press("Enter")
         self.clock.fast_forward(57_500)
         self.check_today(1, 1)
+
+    def test_held_start_only_accepts_the_duration_selected_at_press(self):
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        start = self.page.get_by_role("button", name="开始", exact=True)
+        start.focus()
+        self.page.keyboard.down("Space")
+        other.get_by_role("slider", name="专注时长").press("ArrowRight")
+        self.check("02:00", 0)
+        self.page.keyboard.up("Space")
+        expect(self.page.get_by_role("status")).to_have_text("专注")
+        start.press("Space")
+        self.clock.fast_forward(120_000)
+        self.check("00:00", 1)
+
+        for label, mode in (("开始短休", "短休"), ("重来", "专注")):
+            button = self.page.get_by_role("button", name=label, exact=True)
+            button.hover()
+            self.page.mouse.down()
+            other.get_by_role("slider", name=mode + "时长").press("End")
+            expect(self.page.get_by_role("slider", name=mode + "时长")).to_have_value("60")
+            self.page.mouse.up()
+            expect(self.page.get_by_role("status")).to_have_text("专注已完成")
+        self.click("开始短休")
+        self.check("60:00", 1)
+        expect(self.page.get_by_role("status")).to_have_text("短休中")
+
+    def test_missed_change_during_a_press_updates_the_plan_before_start_or_replay(self):
+        self.click("开始")
+        self.clock.fast_forward(60_000)
+        other = self.delay_tab_events()
+        for label, mode in (("重来", "专注"), ("开始短休", "短休")):
+            self.page.get_by_role("button", name=label, exact=True).hover()
+            self.page.mouse.down()
+            other.get_by_role("slider", name=mode + "时长").press("End")
+            field = self.page.get_by_role("slider", name=mode + "时长")
+            expect(field).not_to_have_value("60")
+            self.page.mouse.up()
+            expect(field).to_have_value("60")
+            for tab in (self.page, other):
+                expect(tab.get_by_role("status")).to_have_text("专注已完成")
+        expect(self.page.locator("#next-step")).to_have_text("建议短休 60 分钟")
+        self.click("重来")
+        self.check("60:00", 1)
+        expect(self.page.get_by_role("status")).to_have_text("专注中")
+
+    def test_press_refreshes_an_earlier_edit_before_starting_the_proposed_break(self):
+        self.click("开始")
+        self.clock.fast_forward(60_000)
+        other = self.delay_tab_events()
+        other.get_by_role("slider", name="短休时长").press("ArrowRight")
+        plan = self.page.locator("#next-step")
+        expect(plan).to_have_text("建议短休 5 分钟")
+        self.page.get_by_role("button", name="开始短休").focus()
+        self.page.keyboard.down("Space")
+        expect(plan).to_have_text("建议短休 6 分钟")
+        expect(self.page.get_by_role("status")).to_have_text("专注已完成")
+        self.page.keyboard.up("Space")
+        self.check("06:00", 1)
+        expect(other).to_have_title("06:00 短休中 · 番茄钟")
+
+    def test_single_enter_uses_the_edit_made_before_the_press(self):
+        self.click("开始")
+        self.clock.fast_forward(60_000)
+        other = self.delay_tab_events()
+        for label, mode, minutes in (("重来", "专注", 2), ("开始短休", "短休", 6)):
+            other.get_by_role("slider", name=mode + "时长").press("ArrowRight")
+            expect(self.page.get_by_role("slider", name=mode + "时长")).not_to_have_value(str(minutes))
+            self.page.get_by_role("button", name=label, exact=True).press("Enter")
+            expect(self.page.get_by_role("status")).to_have_text(mode + "中")
+            expect(other).to_have_title(f"0{minutes}:00 {mode}中 · 番茄钟")
+            self.clock.fast_forward(minutes * 60_000)
+            self.check("00:00", 2)
+
+    def test_local_minute_commit_and_unrelated_edits_still_allow_one_press(self):
+        self.click("开始")
+        self.clock.fast_forward(60_000)
+        self.page.get_by_role("spinbutton", name="短休分钟数").fill("3")
+        self.click("开始短休")
+        self.check("03:00", 1)
+        self.clock.fast_forward(7_200)
+        self.click("暂停")
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        self.page.get_by_role("button", name="继续").focus()
+        self.page.keyboard.down("Space")
+        other.get_by_role("slider", name="短休时长").press("End")
+        expect(self.page.get_by_role("slider", name="短休时长")).to_have_value("60")
+        self.page.keyboard.up("Space")
+        expect(self.page.get_by_role("status")).to_have_text("短休中")
+        self.check("02:53", 1)
 
     def test_reset_then_type_minutes_and_start_in_one_click(self):
         self.click("开始")
