@@ -758,6 +758,57 @@ class TimerTest(BrowserTest):
         day = self.page.evaluate("JSON.parse(localStorage.getItem('pomodoro:v1')).timer.daily.day")
         self.assertEqual(day, "2026-1-1")
 
+    def test_clock_rollback_after_hidden_tab_is_discarded_without_pagehide(self):
+        self.click("开始")
+        self.clock.fast_forward(18_250)
+        # A mobile browser can discard a background tab without sending pagehide.
+        left = self.page.evaluate("""() => {
+            Object.defineProperty(document, 'visibilityState', {value: 'hidden'});
+            document.dispatchEvent(new Event('visibilitychange'));
+            const stop = event => event.stopImmediatePropagation();
+            document.addEventListener('visibilitychange', stop, true);
+            window.addEventListener('pagehide', stop, true);
+            const point = JSON.parse(localStorage.getItem('pomodoro:checkpoint'));
+            return point.deadline - point.seen;
+        }""")
+        self.assertEqual(left, 41_750)
+        self.page.goto("about:blank")
+        self.rewind_clock()
+        self.page.goto(BASE)
+        self.check("00:42", 0)
+        self.clock.fast_forward(41_749)
+        self.check("00:01", 0)
+        self.clock.fast_forward(1)
+        self.check("00:00", 1)
+        self.page.reload()
+        self.check_today(1, 1)
+
+    def test_hidden_tab_immediately_commits_clock_correction_unless_another_tab_paused(self):
+        self.page.add_init_script("""window.addEventListener('storage',
+            event => event.stopImmediatePropagation(), true)""")
+        self.page.reload()
+        self.click("开始")
+        self.clock.fast_forward(12_000)
+        self.rewind_clock()
+        hide = """() => {
+            Object.defineProperty(document, 'visibilityState', {value: 'hidden'});
+            document.dispatchEvent(new Event('visibilitychange'));
+            return JSON.parse(localStorage.getItem('pomodoro:v1')).timer;
+        }"""
+        timer = self.page.evaluate(hide)
+        self.assertEqual(timer["deadline"] - self.page.evaluate("Date.now()"), 48_000)
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        self.clock.fast_forward(1_000)
+        other.get_by_role("button", name="暂停").click()
+        self.rewind_clock()
+        timer = self.page.evaluate(hide)
+        self.assertIsNone(timer["deadline"])
+        self.assertEqual(timer["remainingMs"], 47_000)
+        expect(self.page.get_by_role("status")).to_have_text("专注已暂停")
+        self.page.reload()
+        self.check("00:47", 0)
+
     def test_clock_rollback_on_stale_page_cannot_overwrite_other_tabs_pause(self):
         self.page.add_init_script("""window.addEventListener('storage',
             event => event.stopImmediatePropagation(), true)""")

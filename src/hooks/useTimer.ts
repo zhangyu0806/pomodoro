@@ -168,7 +168,7 @@ export function useTimer() {
   useLayoutEffect(() => {
     let timeout: number;
     // The deadline measures elapsed time. Callbacks only refresh the display.
-    const refresh = (event?: Event | "subscribe") => {
+    const refresh = (event?: Event | "checkpoint") => {
       window.clearTimeout(timeout);
       const { now, target, update } = readClock();
       setToday(new Date(now).setHours(0, 0, 0, 0));
@@ -182,40 +182,37 @@ export function useTimer() {
       }
       if ((event || left <= 0 || target !== deadline) && sync()) return;
       if (deadline === null) return;
-      if (event === "subscribe") checkpoint();
+      if (event === "checkpoint" && target === deadline && left > 0 && stored.current === readStorage(KEY)) {
+        writeStorage(CHECKPOINT, JSON.stringify({ deadline, seen: now }));
+      }
       setSession((state) => state.timer.deadline === deadline
         ? { ...state, timer: update(state.timer) }
         : state);
     };
-    const checkpoint = () => {
-      const seen = Date.now();
-      if (deadline !== null && seen < deadline && stored.current === readStorage(KEY)) {
-        writeStorage(CHECKPOINT, JSON.stringify({ deadline, seen }));
-      }
-    };
-    const onPageHide = (event: Event) => {
-      // A reload can happen before the next tick. Commit the corrected deadline
-      // through the normal storage conflict check before the document goes away.
-      if (readClock().target !== deadline) flushSync(() => refresh(event));
-      else checkpoint();
+    const onPageState = (event: Event) => {
+      // Hidden may be the last event before a browser discards the tab. Commit
+      // clock corrections and check for newer edits before saving the remainder.
+      if (event.type === "pagehide" || document.visibilityState === "hidden") {
+        flushSync(() => refresh("checkpoint"));
+      } else refresh(event);
     };
     const onStorage = (event: StorageEvent) => {
       if (event.key === KEY || event.key === null) sync();
     };
     window.addEventListener("storage", onStorage);
     // An edit may already have arrived between first render and subscription.
-    refresh("subscribe");
-    document.addEventListener("visibilitychange", refresh);
+    refresh("checkpoint");
+    document.addEventListener("visibilitychange", onPageState);
     window.addEventListener("pageshow", refresh);
     window.addEventListener("focus", refresh);
-    window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("pagehide", onPageState);
     return () => {
       window.clearTimeout(timeout);
       window.removeEventListener("storage", onStorage);
-      document.removeEventListener("visibilitychange", refresh);
+      document.removeEventListener("visibilitychange", onPageState);
       window.removeEventListener("pageshow", refresh);
       window.removeEventListener("focus", refresh);
-      window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("pagehide", onPageState);
     };
   }, [deadline, readClock, sync]);
 
