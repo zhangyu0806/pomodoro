@@ -16,7 +16,7 @@ export default function App() {
   const replayButton = useFocusFallback(primaryAction);
   const defaultsButton = useFocusFallback(focusDuration);
   const {
-    mode, totals, running, paused, deadline, pausedMs, durations, switchMode, toggleTimer, setDuration, remaining, progress,
+    mode, totals, running, paused, deadline, runId, pausedMs, durations, switchMode, toggleTimer, setDuration, remaining, progress,
     nextMode, startNext, discarded, undoDiscard, resetDurations, durationChanged, hasCustomDurations, week, saveStatus,
     sessionForExport, snapshot, syncSnapshot, checkFileSession, applyBackup, recovery, dismissRecovery,
   } = useTimer();
@@ -36,7 +36,7 @@ export default function App() {
     // Blurring a minute input can dismiss Undo while Start is being pressed.
     // Only a change to the round itself should invalidate that press.
     if (press.current) press.current.stale = true;
-  }, [mode, action, rounds, deadline, pausedMs]);
+  }, [mode, action, rounds, deadline, runId, pausedMs]);
   const timerControls: HTMLAttributes<HTMLDivElement> = {
     onPointerDown(event) {
       if (event.button === 0) press.current = { target: event.target, pointer: true };

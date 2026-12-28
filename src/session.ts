@@ -16,6 +16,7 @@ export type Timer = Totals & {
   durationMs: number;
   remainingMs: number;
   deadline: number | null;
+  runId?: string;
   recoveredFrom?: number;
   paused?: boolean;
 };
@@ -25,8 +26,20 @@ export function freshTimer(mode: Mode, minutes: number, { rounds, daily, history
   return { mode, durationMs, remainingMs: durationMs, deadline: null, rounds, daily, history };
 }
 
-export function start(timer: Timer, now: number): Timer {
-  return { ...timer, deadline: now + timer.remainingMs, recoveredFrom: undefined, paused: false };
+// A clock rollback can give two different starts the exact same deadline.
+// Generate the marker once per action, outside React's state updater.
+export function newRun(now: number) {
+  const runId = Math.random().toString(36).slice(2);
+  return (timer: Timer): Timer => ({
+    ...timer, deadline: now + timer.remainingMs, runId, recoveredFrom: undefined, paused: false,
+  });
+}
+
+// Keep the original deadline across consecutive rollbacks. A manual start
+// or resume always clears it, even when the duration and mode stay the same.
+export function originalDeadline({ deadline, recoveredFrom }: Timer) {
+  return deadline !== null && recoveredFrom !== undefined && Number.isSafeInteger(recoveredFrom) &&
+    recoveredFrom > deadline ? recoveredFrom : deadline;
 }
 
 export function isPaused(timer: Timer): boolean {
@@ -47,7 +60,7 @@ export function advance(timer: Timer, now: number): Timer {
   if (timer.deadline === null) return timer;
   const remainingMs = Math.max(0, Math.min(timer.remainingMs, timer.deadline - now));
   if (remainingMs > 0) return { ...timer, remainingMs };
-  const finished = { ...timer, remainingMs: 0, deadline: null, recoveredFrom: undefined };
+  const finished = { ...timer, remainingMs: 0, deadline: null, runId: undefined, recoveredFrom: undefined };
   if (timer.mode !== "focus") return finished;
 
   // A tab can reopen days later. Credit the actual deadline and original duration.
@@ -71,10 +84,12 @@ export function validTimer(timer: Timer, now: number) {
 function recoverDeadline(timer: Timer, now: number, checkpoint?: string | null): Timer {
   if (!timer?.deadline || !checkpoint) return timer;
   try {
-    const { deadline, seen } = JSON.parse(checkpoint);
-    if (timer.deadline === deadline && Number.isSafeInteger(seen) &&
+    const { deadline, runId, seen } = JSON.parse(checkpoint);
+    // Older windows sharing this save write only the deadline and seen time.
+    const sameRun = runId === undefined || runId === timer.runId;
+    if (timer.deadline === deadline && sameRun && Number.isSafeInteger(seen) &&
         now < seen && seen < deadline && validTimer(timer, seen)) {
-      return { ...timer, deadline: now + (deadline - seen), recoveredFrom: deadline };
+      return { ...timer, deadline: now + (deadline - seen), recoveredFrom: originalDeadline(timer) ?? deadline };
     }
   } catch {
     // A damaged checkpoint must never invalidate the session itself.

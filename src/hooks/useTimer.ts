@@ -4,7 +4,7 @@ import { createBackup, type Backup, type RestoreResult } from "../backup";
 import { recentDays } from "../history";
 import { readStorage, writeStorage, type SaveStatus } from "../storage";
 import {
-  DEFAULTS, MODES, advance, configure, freshTimer, isPaused, restore, start, validMinutes,
+  DEFAULTS, MODES, advance, configure, freshTimer, isPaused, newRun, originalDeadline, restore, validMinutes,
   type Mode, type Session, type Timer,
 } from "../session";
 
@@ -13,48 +13,66 @@ const CHECKPOINT = "pomodoro:checkpoint";
 const LONG_BREAK_INTERVAL = 4;
 
 // Only this page can undo a discard. Statistics stay in the current timer.
-type TimerView = Session & { discarded?: Pick<Timer, "mode" | "durationMs" | "remainingMs"> };
+type TimerView = Session & { discarded?: Pick<Timer, "mode" | "durationMs" | "remainingMs" | "runId"> };
 
 function loadSession(raw: string | null, correct?: (timer: Timer) => Timer) {
   return restore(raw, readStorage(CHECKPOINT), correct);
 }
 
-// A running timer is defined by its deadline. Avoid writing every display tick.
+// Only running timers need a shared run ID. A failed pause keeps its source
+// in memory for conflict resolution, out of the saved pause and backup.
 function savedSession({ durations, timer }: Session) {
   return JSON.stringify({
-    durations, timer: timer.deadline === null ? timer : { ...timer, remainingMs: timer.durationMs },
+    durations,
+    timer: timer.deadline === null ? { ...timer, runId: undefined } : { ...timer, remainingMs: timer.durationMs },
   });
 }
 
 const EMPTY_SESSION = savedSession(restore(null));
 
-function keepPendingPause(previous: string | null, pending: string | null, latest: Session) {
+function keepPendingPause(previous: string | null, pending: string | null, latest: Session, runId?: string) {
   if (!previous || !pending || latest.timer.deadline === null) return null;
   const local: Session = JSON.parse(pending); // Only snapshots produced by savedSession.
   if (!isPaused(local.timer)) return null;
 
-  // Only merge if the other tab left the entire shared timer unchanged and
-  // our local edit paused that same round. A new deadline or credit wins.
-  const base = loadSession(previous);
-  if (savedSession({ ...base, timer: latest.timer }) !== previous) return null;
+  // Compare with the actual save, before today's clock or checkpoint can
+  // reinterpret its deadline. Only a proven correction may change that time.
+  let base: Session;
+  try {
+    base = JSON.parse(previous);
+  } catch {
+    return null;
+  }
+  const before = base?.timer;
+  if (!before?.deadline || before.runId !== runId ||
+      !MODES.every((mode) => validMinutes(base.durations?.[mode]))) return null;
+  const corrected = latest.timer.recoveredFrom === originalDeadline(before) && latest.timer.deadline < before.deadline;
+  const comparable = corrected
+    ? { ...latest.timer, deadline: before.deadline, recoveredFrom: before.recoveredFrom }
+    : latest.timer;
+  if (savedSession({ durations: base.durations, timer: comparable }) !== previous) return null;
   const paused = {
     ...latest.timer, remainingMs: local.timer.remainingMs, deadline: null, recoveredFrom: undefined, paused: true,
   };
-  if (JSON.stringify(paused) !== JSON.stringify(local.timer)) return null;
+  if (savedSession({ ...local, timer: paused }) !== pending) return null;
   const durations = { ...latest.durations };
   for (const mode of MODES) {
     if (durations[mode] === base.durations[mode]) durations[mode] = local.durations[mode];
   }
-  return { durations, timer: local.timer };
+  return { durations, timer: paused };
 }
 
 // Wall time includes sleep. While this document is alive, the monotonic clock
 // also tells us if the wall clock moved backwards since this round started.
-function trackDeadline(deadline: number | null, mode: Mode, durationMs: number, rounds: number) {
+function trackDeadline(
+  { deadline, runId, mode, durationMs, rounds }: Pick<Timer, "deadline" | "runId" | "mode" | "durationMs" | "rounds">,
+  original: number | null,
+) {
   const sameRound = (timer: Timer) =>
     timer.mode === mode && timer.durationMs === durationMs && timer.rounds === rounds &&
+    (deadline === null || timer.runId === runId) &&
     (timer.deadline === deadline ||
-      (deadline !== null && timer.deadline !== null && timer.recoveredFrom === deadline));
+      (original !== null && timer.deadline !== null && timer.recoveredFrom === original));
   let origin = Date.now() - Math.round(performance.now());
   return () => {
     const now = Date.now();
@@ -68,7 +86,7 @@ function trackDeadline(deadline: number | null, mode: Mode, durationMs: number, 
       // or another tab may already have resumed it from the last checkpoint.
       if (deadline !== null && target !== null && target < deadline &&
           timer.deadline !== null && timer.deadline > target && sameRound(timer)) {
-        return { ...timer, deadline: target, recoveredFrom: deadline };
+        return { ...timer, deadline: target, recoveredFrom: original ?? deadline };
       }
       return timer;
     };
@@ -87,9 +105,11 @@ export function useTimer() {
   const [{ durations, timer, discarded }, setSession] = useState<TimerView>(() => loadSession(initial));
   const [today, setToday] = useState(() => new Date().setHours(0, 0, 0, 0));
   const reschedule = useRef<((now: number, target: number | null) => void) | null>(null);
-  const { mode, deadline, remainingMs, durationMs, rounds, daily, history } = timer;
+  const { mode, deadline, runId, remainingMs, durationMs, rounds, daily, history } = timer;
+  const original = originalDeadline(timer);
   const readClock = useMemo(
-    () => trackDeadline(deadline, mode, durationMs, rounds), [deadline, mode, durationMs, rounds],
+    () => trackDeadline({ deadline, runId, mode, durationMs, rounds }, original),
+    [deadline, original, runId, mode, durationMs, rounds],
   );
   const totals = useMemo(() => ({ rounds, daily, history }), [rounds, daily, history]);
   const week = useMemo(() => recentDays(today, totals), [today, totals]);
@@ -117,7 +137,7 @@ export function useTimer() {
     let received: Session | null = null;
     if (raw !== stored.current) {
       const latest = loadSession(raw, clock.correct);
-      const pause = keepPendingPause(stored.current, pending.current, latest);
+      const pause = keepPendingPause(stored.current, pending.current, latest, runId);
       // Sync the browser's save, but keep a displaced local edit available
       // for manual export in this tab. Never resurrect cleared storage.
       if (!raw) {
@@ -141,7 +161,7 @@ export function useTimer() {
     unsaved.current = null;
     setSaveStatus("saved");
     return received;
-  }, [readClock, pageOnly]);
+  }, [readClock, pageOnly, runId]);
 
   const snapshot = savedSession({ durations, timer });
   // A reload immediately after the UI changes must see the same saved state.
@@ -233,7 +253,8 @@ export function useTimer() {
       const { mode, durationMs, remainingMs } = prior;
       return {
         durations, timer: freshTimer(next, durations[next], prior),
-        discarded: prior.deadline !== null || isPaused(prior) ? { mode, durationMs, remainingMs } : undefined,
+        discarded: prior.deadline !== null || isPaused(prior)
+          ? { mode, durationMs, remainingMs, runId: prior.runId } : undefined,
       };
     });
   }
@@ -247,11 +268,11 @@ export function useTimer() {
 
   function startNext() {
     if (!syncTimerAction()) return;
-    const now = Date.now();
+    const start = newRun(Date.now());
     setSession((state) => {
       if (state.timer.remainingMs !== 0) return state;
       const next = freshTimer(nextMode, state.durations[nextMode], state.timer);
-      return { ...state, timer: start(next, now) };
+      return { ...state, timer: start(next) };
     });
   }
 
@@ -271,6 +292,7 @@ export function useTimer() {
   function toggleTimer() {
     if (!syncTimerAction()) return;
     const { now, update } = readClock();
+    const start = newRun(now);
     setSession(({ timer, durations }) => {
       if (timer.deadline !== null) {
         const next = update(timer);
@@ -280,7 +302,7 @@ export function useTimer() {
       }
       const next = timer.remainingMs === 0
         ? freshTimer(timer.mode, durations[timer.mode], timer) : timer;
-      return { durations, timer: start(next, now) };
+      return { durations, timer: start(next) };
     });
   }
 
@@ -310,9 +332,9 @@ export function useTimer() {
       if ((event || left <= 0 || target !== deadline) && sync(clock)) return;
       if (deadline === null) return;
       if (!pageOnly && event === "checkpoint" && target === deadline && left > 0 && stored.current === readStorage(KEY)) {
-        writeStorage(CHECKPOINT, JSON.stringify({ deadline, seen: now }));
+        writeStorage(CHECKPOINT, JSON.stringify({ deadline, runId, seen: now }));
       }
-      setSession((state) => state.timer.deadline === deadline
+      setSession((state) => state.timer.deadline === deadline && state.timer.runId === runId
         ? { ...state, timer: update(state.timer) }
         : state);
     };
@@ -343,7 +365,7 @@ export function useTimer() {
       window.removeEventListener("focus", refresh);
       window.removeEventListener("pagehide", onPageState);
     };
-  }, [deadline, readClock, sync, pageOnly]);
+  }, [deadline, runId, readClock, sync, pageOnly]);
 
   return {
     mode, totals, running, paused, durations, switchMode, toggleTimer, setDuration, resetDurations, saveStatus,
@@ -351,7 +373,8 @@ export function useTimer() {
     recovery, dismissRecovery: () => setRecovery(null),
     nextMode, startNext, discarded, undoDiscard, durationChanged: durations[mode] * 60_000 !== durationMs,
     hasCustomDurations: MODES.some((m) => durations[m] !== DEFAULTS[m]),
-    deadline, pausedMs: paused ? remainingMs : null, remaining: Math.ceil(remainingMs / 1000),
+    deadline, runId: running ? runId : undefined, pausedMs: paused ? remainingMs : null,
+    remaining: Math.ceil(remainingMs / 1000),
     progress: 1 - remainingMs / durationMs,
   };
 }

@@ -1,6 +1,7 @@
 """Build the app, then run with Playwright. POMODORO_BROWSER defaults to chromium."""
 
 from datetime import datetime, timedelta, timezone
+import json
 import os
 from pathlib import Path
 import unittest
@@ -1612,6 +1613,197 @@ class TimerTest(BrowserTest):
         expect(other.get_by_role("status")).to_have_text("专注已暂停")
         self.page.reload()
         self.check("00:55", 0)
+
+    def correct_clock_while_pause_is_unsaved(self):
+        self.page.add_init_script("""for (const name of ['storage', 'focus', 'visibilitychange', 'pageshow']) {
+            window.addEventListener(name, e => { if (window.delayed) e.stopImmediatePropagation(); }, true);
+        }""")
+        self.page.reload()
+        self.click("开始")
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        saved = "JSON.parse(localStorage.getItem('pomodoro:v1')).timer"
+        original = other.evaluate(saved)["deadline"]
+        self.clock.fast_forward(12_789)
+        self.page.evaluate("window.delayed = true")
+        self.block_timer_writes()
+        self.click("暂停")
+        self.check("00:48", 0)
+        expect(self.page.get_by_role("note")).to_be_visible()
+        other.get_by_role("slider", name="短休时长").press("ArrowRight")
+        self.rewind_clock()
+        other.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(other.get_by_role("timer")).to_have_text("00:48")
+        corrected = other.evaluate(saved)
+        self.assertEqual(corrected["deadline"], original - 30_000)
+        self.assertEqual(corrected["recoveredFrom"], original)
+        return other
+
+    def retry_unsaved_pause(self):
+        self.page.evaluate("""() => {
+            restoreWrites();
+            window.delayed = false;
+            window.dispatchEvent(new Event('focus'));
+        }""")
+        expect(self.page.get_by_role("slider", name="短休时长")).to_have_value("6")
+        expect(self.page.get_by_role("note")).to_have_count(0)
+
+    def test_unsaved_pause_survives_same_round_clock_correction(self):
+        other = self.correct_clock_while_pause_is_unsaved()
+        self.retry_unsaved_pause()
+        for page in (self.page, other):
+            expect(page.get_by_role("status")).to_have_text("专注已暂停")
+        saved = self.page.evaluate("JSON.parse(localStorage.getItem('pomodoro:v1')).timer")
+        self.assertIsNone(saved["deadline"])
+        self.assertEqual(saved["remainingMs"], 47_211)
+        self.page.locator("summary").click()
+        expect(self.page.get_by_role("button", name="导出未保存进度")).to_have_count(0)
+        self.clock.fast_forward(61_000)
+        other.reload()
+        self.page.reload()
+        self.check("00:48", 0)
+        expect(other.get_by_role("status")).to_have_text("专注已暂停")
+        self.click("继续")
+        self.clock.fast_forward(47_210)
+        self.check("00:01", 0)
+        self.clock.fast_forward(1)
+        self.check_today(1, 1)
+
+    def test_unsaved_pause_survives_two_missed_clock_corrections(self):
+        other = self.correct_clock_while_pause_is_unsaved()
+        self.clock.fast_forward(531)
+        self.rewind_clock(15)
+        other.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(other.get_by_role("timer")).to_have_text("00:47")
+        self.retry_unsaved_pause()
+        self.clock.fast_forward(61_000)
+        other.reload()
+        self.check("00:48", 0)
+        expect(other.get_by_role("status")).to_have_text("专注已暂停")
+        self.assertEqual(other.evaluate("JSON.parse(localStorage.getItem('pomodoro:v1')).timer.remainingMs"), 47_211)
+
+    def check_displaced_pause(self, other, remaining=47_211):
+        current = other.evaluate("localStorage.getItem('pomodoro:v1')")
+        self.retry_unsaved_pause()
+        self.page.locator("summary").click()
+        with self.page.expect_download() as info:
+            self.click("导出未保存进度")
+        timer = json.loads(info.value.path().read_bytes())["session"]["timer"]
+        self.assertTrue(timer["paused"])
+        self.assertEqual(timer["remainingMs"], remaining)
+        self.assertEqual(timer["rounds"], 0)
+        self.assertEqual(other.evaluate("localStorage.getItem('pomodoro:v1')"), current)
+        self.clock.fast_forward(61_000)
+        self.page.reload()
+        self.check_today(1, 1)
+
+    def test_restart_after_correction_takes_priority_over_unsaved_pause(self):
+        other = self.correct_clock_while_pause_is_unsaved()
+        other.get_by_role("button", name="重置").click()
+        other.get_by_role("button", name="开始", exact=True).click()
+        self.check_displaced_pause(other)
+
+    def test_restart_at_the_original_time_is_still_a_new_round(self):
+        other = self.correct_clock_while_pause_is_unsaved()
+        original = other.evaluate("JSON.parse(localStorage.getItem('pomodoro:v1')).timer.recoveredFrom")
+        self.clock.fast_forward(17_211)  # The clock once again reads the original start time.
+        other.get_by_role("button", name="重置").click()
+        other.get_by_role("button", name="开始", exact=True).click()
+        self.assertEqual(other.evaluate("JSON.parse(localStorage.getItem('pomodoro:v1')).timer.deadline"), original)
+        self.check_displaced_pause(other)
+
+    def test_unsaved_local_restart_does_not_pause_the_shared_round(self):
+        self.click("开始")
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        self.clock.fast_forward(12_789)
+        self.block_timer_writes()
+        self.click("重置")
+        self.click("开始")
+        self.clock.fast_forward(3_437)
+        self.click("暂停")
+        self.check("00:57", 0)
+        other.get_by_role("slider", name="短休时长").press("ArrowRight")
+        self.check_displaced_pause(other, 56_563)
+
+    def test_old_pause_action_cannot_stop_a_new_run_with_identical_deadline(self):
+        self.click("开始")
+        other = self.delay_tab_events()
+        original = other.evaluate("JSON.parse(localStorage.getItem('pomodoro:v1')).timer.deadline")
+        # Two clicks within the same browser clock reading can save an identical deadline.
+        other.get_by_role("button", name="重置").click()
+        other.get_by_role("button", name="开始", exact=True).click()
+        self.assertEqual(other.evaluate("JSON.parse(localStorage.getItem('pomodoro:v1')).timer.deadline"), original)
+        self.click("暂停")
+        expect(self.page.get_by_role("status")).to_have_text("专注中")
+        self.clock.fast_forward(60_000)
+        self.check_today(1, 1)
+
+    def test_checkpoint_from_another_run_with_the_same_deadline_is_ignored(self):
+        self.click("开始")
+        self.clock.fast_forward(12_789)
+        point = self.page.evaluate("""() => {
+            window.dispatchEvent(new Event('pagehide'));
+            return localStorage.getItem('pomodoro:checkpoint');
+        }""")
+        self.rewind_clock()
+        self.clock.fast_forward(17_211)
+        self.click("重置")
+        self.click("开始")
+        self.assertEqual(self.page.evaluate("JSON.parse(localStorage.getItem('pomodoro:v1')).timer.deadline"),
+                         json.loads(point)["deadline"])
+        self.page.add_init_script(f"localStorage.setItem('pomodoro:checkpoint', {json.dumps(point)})")
+        self.page.reload()
+        self.check("01:00", 0)
+        self.clock.fast_forward(59_999)
+        self.check("00:01", 0)
+        self.clock.fast_forward(1)
+        self.check_today(1, 1)
+
+    def test_legacy_running_round_and_checkpoint_still_recover_without_markers(self):
+        self.click("开始")
+        self.clock.fast_forward(12_789)
+        self.page.goto("about:blank")
+        self.rewind_clock()
+        self.page.add_init_script("""for (const key of ['pomodoro:v1', 'pomodoro:checkpoint']) {
+            const saved = JSON.parse(localStorage.getItem(key));
+            delete (saved.timer || saved).runId;
+            localStorage.setItem(key, JSON.stringify(saved));
+        }""")
+        self.page.goto(BASE)
+        self.check("00:48", 0)
+        self.click("暂停")
+        saved = self.page.evaluate("JSON.parse(localStorage.getItem('pomodoro:v1')).timer")
+        self.assertEqual(saved["remainingMs"], 47_211)
+        self.assertNotIn("runId", saved)
+        self.page.reload()
+        self.click("继续")
+        self.clock.fast_forward(47_211)
+        self.check_today(1, 1)
+
+    def test_legacy_window_can_checkpoint_a_new_running_round(self):
+        self.click("开始")
+        self.clock.fast_forward(12_789)
+        self.page.goto("about:blank")
+        self.rewind_clock()
+        # An older window can close last, writing only the deadline and seen time.
+        self.page.add_init_script("""{
+            const {deadline, seen} = JSON.parse(localStorage.getItem('pomodoro:checkpoint'));
+            localStorage.setItem('pomodoro:checkpoint', JSON.stringify({deadline, seen}));
+        }""")
+        self.page.goto(BASE)
+        expect(self.page.get_by_role("status")).to_have_text("专注中")
+        self.check("00:48", 0)
+        self.clock.fast_forward(47_210)
+        self.check("00:01", 0)
+        self.clock.fast_forward(1)
+        self.check_today(1, 1)
+
+    def test_completion_after_correction_takes_priority_over_unsaved_pause(self):
+        other = self.correct_clock_while_pause_is_unsaved()
+        self.clock.fast_forward(47_211)
+        expect(other.get_by_role("status")).to_have_text("专注已完成")
+        self.check_displaced_pause(other)
 
     def test_unsaved_pause_cannot_replace_a_new_deadline_or_completion(self):
         self.click("开始")
