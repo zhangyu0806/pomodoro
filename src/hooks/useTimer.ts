@@ -225,7 +225,12 @@ export function useTimer() {
       if (!previous || (!paused && (!runId || rawSession(previous)?.timer?.runId !== runId))) return;
     }
     const raw = readStorage(KEY);
-    if (raw !== undefined && raw !== stored.current) receive();
+    if (raw === undefined || raw === stored.current) return false;
+    // A second window can save our failed completion and immediately start
+    // the break. File storage may expose the acknowledgement one batch early.
+    const awaitingCompletion = !!pending.current && !!completedRun;
+    const received = receive();
+    return awaitingCompletion && received?.timer.completedRun === completedRun;
   }, [receive, pageOnly, paused, runId, completedRun]);
 
   // A user action may arrive before the first timer callback after sleep.

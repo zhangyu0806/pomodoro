@@ -162,6 +162,41 @@ class StandaloneTest(unittest.TestCase):
             self.assertEqual(page.evaluate("localStorage.getItem('pomodoro:v1')"),
                              fresh.evaluate("localStorage.getItem('pomodoro:v1')"))
 
+    def test_visible_file_catches_a_break_delivered_just_after_its_completion(self):
+        with self.file_with_pending_writes() as (page, other):
+            other.close()
+            page.clock.fast_forward(25 * 60_000 - 12_789)
+            expect(page.get_by_role("status")).to_have_text("专注已完成")
+            expect(page.get_by_role("note")).to_be_visible()
+            attempts = page.evaluate("attempts")
+            page.clock.run_for(8_500)
+            fresh = page.context.new_page()
+            fresh.goto(page.url)
+            completed = fresh.evaluate("localStorage.getItem('pomodoro:v1')")
+            self.assertIn("completedRun", json.loads(completed))
+            fresh.get_by_role("button", name="开始短休").click()
+            expect(fresh.get_by_role("status")).to_have_text("短休中")
+            started = fresh.evaluate("localStorage.getItem('pomodoro:v1')")
+            # The next idle check is 3.5 seconds away. WebKit can deliver the
+            # two real writes to the old window in separate batches.
+            page.evaluate("""([completed, started]) => {
+                const get = Storage.prototype.getItem, now = Date.now();
+                window.restoreReads = () => { Storage.prototype.getItem = get; };
+                Storage.prototype.getItem = function(key) {
+                    if (key !== 'pomodoro:v1') return get.call(this, key);
+                    return Date.now() - now < 3650 ? completed : started;
+                };
+            }""", [completed, started])
+            page.clock.run_for(4_200)
+            expect(page.get_by_role("status")).to_have_text("短休中")
+            page.evaluate("restoreReads()")
+            page.clock.run_for(8_500)
+            expect(page.get_by_role("status")).to_have_text("短休中")
+            expect(page.get_by_text("累计 1 轮", exact=True)).to_be_visible()
+            self.assertEqual(page.evaluate("attempts"), attempts)
+            self.assertEqual(page.evaluate("localStorage.getItem('pomodoro:v1')"), started)
+            self.assertEqual(fresh.evaluate("localStorage.getItem('pomodoro:v1')"), started)
+
     def test_visible_file_merges_running_edits_without_repeated_write_attempts(self):
         with self.file_with_pending_writes() as (page, other):
             short = page.get_by_role("slider", name="短休时长")

@@ -118,11 +118,14 @@ export default function App() {
   useEffect(() => {
     if (location.protocol !== "file:") return;
     let interval: number | undefined;
+    let followUp: number | undefined;
     function watch() {
       window.clearInterval(interval);
+      window.clearTimeout(followUp);
       if (document.visibilityState === "visible") {
         interval = window.setInterval(() => {
-          checkFileSession();
+          // Check once more only when a previously unsaved completion arrives.
+          if (checkFileSession()) followUp = window.setTimeout(checkFileSession, 250);
           syncPreferences();
         }, 4000);
       }
@@ -131,6 +134,7 @@ export default function App() {
     document.addEventListener("visibilitychange", watch);
     return () => {
       window.clearInterval(interval);
+      window.clearTimeout(followUp);
       document.removeEventListener("visibilitychange", watch);
     };
   }, [checkFileSession, syncPreferences]);
