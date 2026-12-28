@@ -9,12 +9,26 @@
 /* Use the page's actual font size when deciding what fits side by side. */
 @custom-variant narrow {
   @container (width < 20rem) { @slot; }
+  /* Firefox can keep the old container size after a high-contrast switch
+     with enlarged text. A viewport rule also reaches the existing controls. */
+  @media (forced-colors: active) and (width <= 26rem) { @slot; }
 }
 
 @custom-variant compact {
   @media (max-height: 32rem) {
     @container (width >= 34rem) { @slot; }
   }
+}
+
+.completion-return[data-tight] > button {
+  min-height: 24px;
+  padding-block: 0;
+  line-height: 1;
+}
+
+/* Leave an edge for the return action even when the text is enlarged. */
+details textarea {
+  max-height: max(3rem, 100svh - max(3rem, 64px));
 }
 
 :focus-visible {

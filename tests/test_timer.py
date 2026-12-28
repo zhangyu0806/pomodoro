@@ -770,9 +770,38 @@ class TimerTest(BrowserTest):
         back.focus()
         self.clock.fast_forward(20_000)
         expect(back).to_be_focused()
+        self.page.set_viewport_size({"width": 480, "height": 220})
+        self.clock.run_for(300)
+        expect(back).to_be_in_viewport(ratio=1)
+        expect(back).to_be_focused()
         self.page.keyboard.press("Space")
         expect(self.page.get_by_role("button", name="开始专注")).to_be_focused()
         self.check("00:00", 0)
+
+    def test_completion_leaves_large_text_in_place_in_a_short_backup_editor(self):
+        self.page.set_viewport_size({"width": 375, "height": 284})
+        self.page.evaluate("document.documentElement.style.fontSize = '200%'")
+        self.click("开始")
+        self.page.locator("summary").click()
+        self.click("粘贴备份")
+        field = self.page.get_by_role("textbox", name="粘贴备份内容")
+        draft = "备份内容第一行\n第二行\n第三行\n最后一行"
+        field.fill(draft)
+        field.evaluate("el => el.scrollIntoView({block: 'center'})")
+        before = field.bounding_box()
+        scroll = self.page.evaluate("scrollY")
+        self.clock.fast_forward(60_000)
+        back = self.page.get_by_role("button", name="专注已完成，回到计时")
+        expect(back).to_be_in_viewport(ratio=1)
+        expect(field).to_be_focused()
+        self.assertEqual(self.page.evaluate("scrollY"), scroll)
+        self.assertAlmostEqual(field.bounding_box()["y"], before["y"], delta=1)
+        notice = back.bounding_box()
+        self.assertTrue(notice["y"] + notice["height"] <= before["y"] or
+                        notice["y"] >= before["y"] + before["height"])
+        self.page.keyboard.type("A")
+        expect(field).to_have_value(draft + "A")
+        self.check_today(1, 1)
 
     def test_completion_return_expires_without_interrupting_backup_text(self):
         self.page.set_viewport_size({"width": 320, "height": 568})
@@ -1279,6 +1308,26 @@ class TimerTest(BrowserTest):
             if label == "重置":
                 button.hover()
             self.assertGreaterEqual(button.evaluate(contrast), 4.5, label)
+
+    def test_high_contrast_change_keeps_large_completion_controls_on_one_line(self):
+        self.page.set_viewport_size({"width": 320, "height": 568})
+        self.page.evaluate("document.documentElement.style.fontSize = '200%'")
+        self.page.emulate_media(forced_colors="active", reduced_motion="reduce")
+        self.click("开始")
+        self.clock.fast_forward(60_000)
+        start = self.page.get_by_role("button", name="开始短休")
+        expect(start).to_be_visible()
+        boxes = [self.page.get_by_role("button", name=name, exact=True).bounding_box()
+                 for name in ("开始短休", "重来", "重置")]
+        self.assertLess(max(box["y"] for box in boxes) - min(box["y"] for box in boxes), 2)
+        self.assertEqual(self.page.evaluate("document.documentElement.scrollWidth"), 320)
+        start.focus()
+        self.page.keyboard.press("Tab")
+        expect(self.page.get_by_role("button", name="重来")).to_be_focused()
+        self.page.keyboard.press("Shift+Tab")
+        self.page.keyboard.press("Enter")
+        expect(self.page.get_by_role("status")).to_have_text("短休中")
+        self.check_today(1, 1)
 
     def test_mode_selection_survives_forced_colors_and_higher_contrast(self):
         modes = self.page.locator("button[aria-pressed]")

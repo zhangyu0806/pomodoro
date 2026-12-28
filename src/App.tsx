@@ -172,7 +172,8 @@ export default function App() {
           </div>
         </div>
 
-        <div {...timerControls} className="flex flex-wrap justify-center gap-3 mb-4 compact:mb-0 narrow:[&>button]:px-2">
+        {/* Keep the extra Replay button from pushing focused fields down a row at large text sizes. */}
+        <div {...timerControls} className="flex flex-wrap justify-center gap-3 mb-4 compact:mb-0 narrow:gap-x-1 narrow:[&>button]:px-[4px]">
           <Button ref={primaryAction} variant="cta" className="scroll-my-2" aria-describedby={finishHint} onClick={() => handleTimer()}>
             {action}
           </Button>

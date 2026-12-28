@@ -17,6 +17,7 @@ export function CompletionReturn({ status, label, action }: Props) {
     const element = banner.current;
     if (!element || !visible) return;
     const viewport = window.visualViewport;
+    let normalHeight = element.offsetHeight;
     const place = () => {
       const top = viewport?.offsetTop ?? 0;
       const bottom = top + (viewport?.height ?? window.innerHeight);
@@ -30,11 +31,25 @@ export function CompletionReturn({ status, label, action }: Props) {
         return;
       }
       const focused = document.activeElement;
-      if (focused && element.contains(focused)) return;
-      const field = focused && focused !== document.body && focused.getBoundingClientRect();
-      const height = element.offsetHeight;
-      const overlaps = field && field.top < top + height + 16 && field.bottom > top;
-      element.style.top = `${overlaps ? bottom - height - 8 : top + 8}px`;
+      // Hold keyboard focus in place unless a resize has put it offscreen.
+      const inside = element.contains(focused);
+      if (inside && seen(element)) return;
+      const field = !inside && focused && focused !== document.body && focused.getBoundingClientRect();
+      // On a short screen neither edge may fit the full button beside a
+      // focused textarea. Reduce the padding before covering the last line.
+      const above = field ? field.top - top : bottom - top;
+      const below = field ? bottom - field.bottom : 0;
+      const room = Math.max(above, below);
+      element.toggleAttribute("data-tight", room < normalHeight + 16);
+      const height = element.getBoundingClientRect().height;
+      const inset = Math.max(0, Math.min(8, (room - height) / 2));
+      const atTop = above >= height + 16 || above >= below;
+      element.style.top = `${atTop ? top + inset : bottom - height - inset}px`;
+    };
+    const resize = () => {
+      element.removeAttribute("data-tight");
+      normalHeight = element.offsetHeight;
+      place();
     };
     place();
     const controller = new AbortController();
@@ -52,7 +67,7 @@ export function CompletionReturn({ status, label, action }: Props) {
     element.addEventListener("pointerleave", expire, { signal });
     element.addEventListener("focusout", expire, { signal });
     window.addEventListener("scroll", place, { signal });
-    window.addEventListener("resize", place, { signal });
+    window.addEventListener("resize", resize, { signal });
     window.addEventListener("focusin", place, { signal });
     viewport?.addEventListener("scroll", place, { signal });
     viewport?.addEventListener("resize", place, { signal });
@@ -64,7 +79,7 @@ export function CompletionReturn({ status, label, action }: Props) {
 
   if (!visible) return null;
   return (
-    <div ref={banner} className="fixed z-10 left-1/2 -translate-x-1/2 w-max max-w-[calc(100%-1.5rem)]">
+    <div ref={banner} className="completion-return fixed z-10 left-1/2 -translate-x-1/2 w-max max-w-[calc(100%-1.5rem)]">
       <button
         ref={returnButton}
         type="button"
