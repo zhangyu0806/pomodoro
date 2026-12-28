@@ -598,21 +598,57 @@ class TimerTest(BrowserTest):
         self.assertEqual(notices, ["专注已完成。可以开始短休。"])
         self.check_today(1, 1)
 
-    def hold_notice_database(self):
+    def hold_notice_database(self, retry=False):
         # A queued upgrade can hold later opens without sending them a blocked event.
-        self.page.evaluate("""() => new Promise((resolve, reject) => {
-            const name = 'pomodoro:announced';
+        self.page.evaluate("""retry => new Promise((resolve, reject) => {
+            const name = 'pomodoro:announced' + (retry ? ':retry' : '');
+            const suffix = retry ? 'Retry' : '';
             const first = indexedDB.open(name, 1);
             first.onupgradeneeded = () => first.result.createObjectStore('runs');
             first.onerror = () => reject(first.error);
             first.onsuccess = () => {
-                window.releaseNotice = () => first.result.close();
+                window['releaseNotice' + suffix] = () => first.result.close();
                 const upgrade = indexedDB.open(name, 2);
                 upgrade.onblocked = () => resolve();
                 upgrade.onupgradeneeded = () => upgrade.transaction.abort();
-                upgrade.onerror = () => { window.released = true; };
+                upgrade.onerror = () => { window['released' + suffix] = true; };
             };
-        })""")
+        })""", retry)
+
+    def test_return_to_pending_window_reclaims_notice_when_both_databases_are_waiting(self):
+        self.hold_notice_database()
+        self.hold_notice_database(retry=True)
+        self.click("开始")
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        for page in (self.page, other):
+            self.watch_completion(page)
+            page.evaluate("attend(false, false)")
+        self.clock.fast_forward(60_000)
+        for page in (self.page, other):
+            expect(page.get_by_role("status")).to_have_text("专注已完成")
+            self.assertEqual(page.evaluate("notices"), [])
+
+        self.page.evaluate("attend(true, true)")
+        self.clock.run_for(155)
+        self.page.evaluate("attend(false, false)")
+        other.evaluate("attend(true, true)")
+        self.clock.run_for(250)
+        other.evaluate("attend(false, false)")
+        self.page.evaluate("attend(true, true)")
+        self.clock.run_for(3_000)
+        # Let the browser paint without advancing its simulated timers.
+        expect(self.page.locator('[aria-live=polite]').filter(has_text="专注已完成")).to_have_count(1)
+        self.assertEqual(self.page.evaluate("notices"), ["专注已完成。可以开始短休。"])
+        self.assertEqual(other.evaluate("notices"), [])
+        self.clock.run_for(12_000)
+        self.page.evaluate("releaseNoticeRetry(); releaseNotice()")
+        self.page.wait_for_function("window.released && window.releasedRetry")
+        other.evaluate("attend(true, true)")
+        self.clock.run_for(3_000)
+        self.assertEqual(len(self.page.evaluate("notices")), 1)
+        self.assertEqual(other.evaluate("notices"), [])
+        self.check_today(1, 1)
 
     def test_waiting_database_does_not_delay_an_offscreen_notice_or_replay_after_release(self):
         self.hold_notice_database()
