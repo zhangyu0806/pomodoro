@@ -1025,6 +1025,103 @@ class BackupTest(BrowserTest):
         expect(recovery).to_be_focused()
         self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), original)
 
+    def test_unsaved_shortcut_reaches_the_displaced_pause_without_downloading(self):
+        self.page.set_viewport_size({"width": 375, "height": 667})
+        self.click("开始")
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        self.clock.fast_forward(12_789)
+        self.page.evaluate("""() => {
+            const put = Storage.prototype.setItem;
+            Storage.prototype.setItem = function (key, value) {
+                if (key === "pomodoro:v1") throw new DOMException("full", "QuotaExceededError");
+                put.call(this, key, value);
+            };
+            window.attempts = 0;
+            const download = HTMLAnchorElement.prototype.click;
+            HTMLAnchorElement.prototype.click = function () { attempts++; download.call(this); };
+        }""")
+        self.click("暂停")
+        other.get_by_role("button", name="短休", exact=True).click()
+        expect(self.page.get_by_role("status")).to_have_text("短休")
+        link = self.page.get_by_role("button", name="查看备份", exact=True)
+        expect(link).to_be_in_viewport(ratio=1)
+        expect(self.page.locator("details")).not_to_have_attribute("open", "")
+        self.page.get_by_role("button", name="开始", exact=True).focus()
+        self.page.keyboard.press("Tab")  # Reset
+        self.page.keyboard.press("Tab")
+        expect(link).to_be_focused()
+        link.press("Enter")
+        export = self.page.get_by_role("button", name="导出未保存进度")
+        expect(export).to_be_focused()
+        expect(export).to_be_in_viewport(ratio=1)
+        self.assertEqual(self.page.evaluate("attempts"), 0)
+        with self.page.expect_download() as info:
+            export.press("Space")
+        saved = json.loads(info.value.path().read_bytes())["session"]["timer"]
+        self.assertTrue(saved["paused"])
+        self.assertEqual(saved["remainingMs"], 47_211)
+        self.click("忽略")
+        expect(link).to_have_count(0)
+        self.check("05:00", 0)
+
+    def test_storage_shortcut_opens_regular_export_and_preserves_a_paste_draft(self):
+        self.page.set_viewport_size({"width": 320, "height": 568})
+        self.page.evaluate("""() => {
+            const put = Storage.prototype.setItem;
+            Storage.prototype.setItem = function (key, value) {
+                if (key === "pomodoro:v1") throw new DOMException("full", "QuotaExceededError");
+                put.call(this, key, value);
+            };
+            window.restore = () => {
+                Storage.prototype.setItem = put;
+                window.dispatchEvent(new Event("focus"));
+            };
+        }""")
+        self.click("开始")
+        link = self.page.get_by_role("note").get_by_role("button", name="查看备份")
+        link.press("Space")
+        export = self.page.get_by_role("button", name="导出备份", exact=True)
+        expect(export).to_be_focused()
+        expect(export).to_be_in_viewport(ratio=1)
+        self.click("粘贴备份")
+        draft = self.page.get_by_role("textbox", name="粘贴备份内容")
+        draft.fill("partial draft")
+        link.click()
+        expect(export).to_be_focused()
+        expect(draft).to_have_value("partial draft")
+        link.focus()
+        self.page.evaluate("restore()")
+        expect(link).to_have_count(0)
+        expect(self.page.get_by_role("button", name="近 7 天")).to_be_focused()
+        expect(draft).to_have_value("partial draft")
+        expect(self.page.get_by_role("status")).to_have_text("专注中")
+
+    def test_shortcut_rechecks_storage_on_open_and_keeps_both_exports_during_preview(self):
+        original = self.temporarily_isolate_existing_save()
+        self.page.get_by_role("slider", name="专注时长").press("Home")
+        self.click("开始")
+        self.clock.fast_forward(12_789)
+        self.click("暂停")
+        self.page.evaluate("reconnect()")
+        self.click("查看备份")
+        displaced = self.page.get_by_role("button", name="导出未保存进度")
+        expect(displaced).to_be_focused()
+        self.check("24:50", 0)
+        saved = self.download()
+        self.assertEqual(json.loads(saved)["session"], json.loads(original))
+        self.select(saved)
+        expect(self.page.get_by_role("button", name="确认恢复")).to_be_visible()
+        self.click("查看备份")
+        expect(displaced).to_be_focused()
+        with self.page.expect_download() as info:
+            displaced.press("Enter")
+        local = json.loads(info.value.path().read_bytes())["session"]
+        self.assertEqual(local["timer"]["remainingMs"], 47_211)
+        self.assertTrue(local["timer"]["paused"])
+        self.click("取消")
+        self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), original)
+
     def test_conflicting_save_keeps_one_private_export_until_dismissed(self):
         self.click("开始")
         other = self.page.context.new_page()

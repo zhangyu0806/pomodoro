@@ -1,11 +1,14 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { recorded, sumDays, type FocusDay, type Totals } from "../history";
+import { useFocusFallback } from "../hooks/useFocusFallback";
 import type { SaveStatus } from "../storage";
 
 interface Props {
   days: FocusDay[];
   totals: Totals;
   saveStatus: SaveStatus;
+  hasRecovery: boolean;
+  onBackup: () => void;
   onOpen: () => void;
 }
 
@@ -45,8 +48,11 @@ function OtherRecords({ days, totals }: Pick<Props, "days" | "totals">) {
   );
 }
 
-export function FocusHistory({ days, totals, saveStatus, onOpen }: Props) {
+export function FocusHistory({ days, totals, saveStatus, hasRecovery, onOpen, onBackup }: Props) {
   const [open, setOpen] = useState(false);
+  const historyButton = useRef<HTMLButtonElement>(null);
+  const shortcut = useFocusFallback(historyButton);
+  const unsaved = saveStatus !== "saved";
   const today = days[0];
   const { rounds: count, minutes } = sumDays(days);
   const peak = Math.max(1, ...days.map((day) => day.minutes));
@@ -57,9 +63,21 @@ export function FocusHistory({ days, totals, saveStatus, onOpen }: Props) {
         "flex flex-wrap items-center justify-center gap-x-3 gap-y-1 compact:mb-r3 type-body-sm tabular-nums text-[var(--color-text-muted)] " +
         (open ? "mb-r3" : "mb-section-md")
       }>
+        <div aria-live="polite" aria-atomic="true" className="w-full text-center empty:sr-only">
+          {(unsaved || hasRecovery) && (
+            <p role={unsaved ? "note" : undefined}>
+              {unsaved && (saveStatus === "temporary" ? "进度仅在本页保留，不会同步。" : "本地存储不可用，进度可能未同步。")}
+              {hasRecovery && "本页有未保存的进度。"}
+              刷新或关闭前请导出备份。
+              <button type="button" ref={shortcut} onClick={onBackup} aria-controls="local-backup"
+                className="py-1 underline cursor-pointer text-[var(--color-text)]">查看备份</button>
+            </p>
+          )}
+        </div>
         <span className="narrow:text-center narrow:text-balance">今日专注 {today.rounds} 轮 · {today.minutes} 分钟</span>
         <span>累计 {totals.rounds} 轮</span>
         <button
+          ref={historyButton}
           type="button"
           aria-expanded={open}
           aria-controls="focus-history"
@@ -74,14 +92,6 @@ export function FocusHistory({ days, totals, saveStatus, onOpen }: Props) {
             <path d="M2 4l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" />
           </svg>
         </button>
-        <div aria-live="polite" aria-atomic="true" className="w-full text-center empty:sr-only">
-          {saveStatus !== "saved" && (
-            <p role="note">
-              {saveStatus === "temporary" ? "进度仅在本页保留，不会同步。" : "本地存储不可用，进度可能未同步。"}
-              刷新或关闭前请导出备份。
-            </p>
-          )}
-        </div>
       </div>
       <section id="focus-history" hidden={!open} className="w-full compact:col-span-2 mb-section-sm">
         <table className="w-full type-body-sm tabular-nums">

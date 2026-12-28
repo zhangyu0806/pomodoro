@@ -1,4 +1,5 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
+import { flushSync } from "react-dom";
 import { createBackup, MAX_BACKUP_BYTES, readBackup, type Backup, type RestorePoint, type RestoreResult } from "../backup";
 import { downloadFile } from "../download";
 import { previewHistory, type FocusDay, type Totals } from "../history";
@@ -9,6 +10,7 @@ import { Button } from "./Button";
 import { OfflineStatus } from "./OfflineStatus";
 
 interface Props {
+  ref: Ref<() => void>;
   totals: Totals;
   saveStatus: SaveStatus;
   week: FocusDay[];
@@ -58,8 +60,9 @@ function leftBackupPanel(element: HTMLElement | null) {
 }
 
 export function LocalBackup({
-  totals, week, saveStatus, sessionForExport, snapshot, reviewSnapshot, applyBackup, recovery, dismissRecovery,
+  ref, totals, week, saveStatus, sessionForExport, snapshot, reviewSnapshot, applyBackup, recovery, dismissRecovery,
 }: Props) {
+  const panel = useRef<HTMLDetailsElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const exportButton = useRef<HTMLButtonElement>(null);
   const recoveryButton = useRef<HTMLButtonElement>(null);
@@ -78,6 +81,17 @@ export function LocalBackup({
   const [message, setMessage] = useState("");
   const [undo, setUndo] = useState<RestorePoint | null>(null);
   const [transfer, setTransfer] = useState<Transfer | null>(null);
+
+  // Opening from the warning must neither toggle a draft closed nor start a download.
+  useImperativeHandle(ref, () => () => {
+    if (!panel.current) return;
+    panel.current.open = true;
+    // Reconnecting can move the unsaved session to the separate recovery export.
+    flushSync(() => { reviewSnapshot(); });
+    const target = recoveryButton.current ?? exportButton.current;
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "center" });
+  }, [reviewSnapshot]);
 
   // Only the importing tab holds the previous session. Never persist or export it.
   useEffect(() => {
@@ -193,6 +207,7 @@ export function LocalBackup({
   const displaced = recovery?.session.timer;
   return (
     <details
+      id="local-backup" ref={panel}
       className="w-full compact:col-span-2 mt-r3 pt-r2 border-t border-[var(--color-border)] type-body-sm"
       // Blurring a minute field can move this panel when a save warning changes.
       // Commit after release, before the clicked action reads the new settings.
@@ -226,10 +241,9 @@ export function LocalBackup({
       }}
     >
       <summary className="cursor-pointer py-1" onClick={() => { if (!open) reviewSnapshot(); }}>
-        <span>本地备份与恢复</span><span aria-live="polite">{recovery && " · 有未保存的进度"}</span>
+        <span>本地备份与恢复</span>{recovery && " · 有未保存的进度"}
       </summary>
-      <OfflineStatus open={open} />
-      {recovery && displaced && !preview && (
+      {recovery && displaced && (
         <div className="mt-3 grid gap-2">
           <p>本页有未保存的计时或时长设置。刷新或关闭前可单独导出。</p>
           <p>{MODE_NAMES[displaced.mode]} {formatTime(Math.ceil(displaced.remainingMs / 1000))} · 累计 {displaced.rounds} 轮</p>
@@ -362,6 +376,8 @@ export function LocalBackup({
           )}
         </div>
       </div>
+      {/* Late cache results must not push a focused export or a pending confirmation offscreen. */}
+      <OfflineStatus open={open} />
     </details>
   );
 }

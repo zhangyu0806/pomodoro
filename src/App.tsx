@@ -30,6 +30,7 @@ export default function App() {
   const timerDisplay = useRef<HTMLDivElement>(null);
   const statusLabel = useRef<HTMLSpanElement>(null);
   const focusDuration = useRef<HTMLInputElement>(null);
+  const focusBackup = useRef<(() => void) | null>(null);
   const replayButton = useFocusFallback(primaryAction);
   const defaultsButton = useFocusFallback(focusDuration);
   const {
@@ -213,7 +214,10 @@ export default function App() {
           </Button>
         </div>
 
-        <FocusHistory days={week} totals={totals} saveStatus={saveStatus} onOpen={reviewLocalData} />
+        <FocusHistory
+          days={week} totals={totals} saveStatus={saveStatus} onOpen={reviewLocalData}
+          hasRecovery={!!recovery} onBackup={() => focusBackup.current?.()}
+        />
 
         <div className="w-full compact:col-span-2 compact:mt-r3 flex flex-wrap items-center justify-between gap-1 pb-2 mb-4 border-b-[1.5px] border-[var(--color-border)]">
           <h2 className="type-h3">时长设置</h2>
@@ -267,6 +271,7 @@ export default function App() {
           ))}
         </div>
         <LocalBackup
+          ref={focusBackup}
           totals={totals} week={week} saveStatus={saveStatus} sessionForExport={sessionForExport} snapshot={snapshot}
           reviewSnapshot={reviewLocalData} applyBackup={applyBackup}
           recovery={recovery} dismissRecovery={dismissRecovery}
