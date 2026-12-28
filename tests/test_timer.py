@@ -591,6 +591,45 @@ class TimerTest(BrowserTest):
         self.click("恢复默认时长")
         self.check("25:00", 1)
 
+    def test_first_click_replaces_minutes_and_second_click_can_edit_a_digit(self):
+        self.click("恢复默认时长")
+        field = self.page.get_by_role("spinbutton", name="专注分钟数")
+        field.click()
+        field.press_sequentially("37")
+        self.assertEqual(field.input_value(), "37")
+        field.press("Enter")
+        self.check("37:00", 0)
+        field.click()
+        field.press_sequentially("4")
+        field.click()
+        field.press_sequentially("1")
+        # The caret may land on either side of 4. The second click must not
+        # reselect the whole field and lose the digit already typed.
+        minutes = field.input_value()
+        self.assertIn(minutes, ("41", "14"))
+        self.click("开始")
+        self.check(f"{minutes}:00", 0)
+
+    def test_edit_as_soon_as_the_minute_field_appears_survives_startup(self):
+        self.page.add_init_script("""{
+            const observer = new MutationObserver(() => {
+                const field = document.querySelector('input[aria-label="专注分钟数"]');
+                if (!field) return;
+                observer.disconnect();
+                field.focus();
+                // Simulate a browser filling the field immediately on insertion.
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, '60');
+                field.dispatchEvent(new InputEvent('input', { bubbles: true, data: '60' }));
+            });
+            observer.observe(document, { childList: true, subtree: true });
+        }""")
+        self.page.reload()
+        field = self.page.get_by_role("spinbutton", name="专注分钟数")
+        expect(field).to_be_focused()
+        self.click("开始")
+        self.check("60:00", 0)
+        expect(field).to_have_value("60")
+
     def test_exact_minutes_commit_only_on_enter_or_blur(self):
         field = self.page.get_by_role("spinbutton", name="专注分钟数")
         slider = self.page.get_by_role("slider", name="专注时长")

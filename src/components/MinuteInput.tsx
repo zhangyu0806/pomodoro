@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
 interface Props {
@@ -9,8 +9,10 @@ interface Props {
 
 export function MinuteInput({ label, minutes, onCommit }: Props) {
   const [draft, setDraft] = useState<string | null>(null);
-  // A slider change or a newer setting from another tab supersedes the draft.
-  useEffect(() => setDraft(null), [minutes]);
+  const firstPress = useRef<{ x: number; y: number } | null>(null);
+  // Reset stale drafts before the field can accept input. A passive effect
+  // can run after the first keystroke on a freshly loaded page.
+  useLayoutEffect(() => setDraft(null), [minutes]);
 
   return (
     <label className="flex items-center gap-1 type-body-sm text-[var(--color-text-muted)]">
@@ -22,18 +24,38 @@ export function MinuteInput({ label, minutes, onCommit }: Props) {
         required
         aria-label={`${label}分钟数`}
         value={draft ?? minutes}
-        onFocus={(event) => event.currentTarget.select()}
+        onPointerDown={(event) => {
+          firstPress.current = event.button === 0 && document.activeElement !== event.currentTarget
+            ? { x: event.clientX, y: event.clientY } : null;
+        }}
+        onPointerCancel={() => { firstPress.current = null; }}
+        onFocus={(event) => {
+          if (!firstPress.current) event.currentTarget.select();
+        }}
+        onClick={(event) => {
+          // WebKit collapses a selection made during pointer focus on release.
+          // Leave drags and subsequent clicks free to place the caret.
+          const start = firstPress.current;
+          firstPress.current = null;
+          if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 4) {
+            event.currentTarget.select();
+          }
+        }}
         onChange={(event) => setDraft(event.currentTarget.value)}
         onKeyDown={(event) => {
           if (event.key === "Escape") setDraft(null);
           if (event.key === "Enter" && event.currentTarget.reportValidity()) event.currentTarget.blur();
         }}
         onBlur={(event) => {
+          firstPress.current = null;
           const input = event.currentTarget;
           if (draft !== null && input.validity.valid && input.valueAsNumber !== minutes) {
             // A single tap can leave this field and export before React flushes the edit.
             // Keep the pressed control under the pointer if the settings wrap on blur.
-            const pressed = document.querySelector("button:active, summary:active");
+            // Firefox can move focus before the control matches :active.
+            const next = event.relatedTarget;
+            const pressed = document.querySelector("button:active, summary:active") ??
+              (next instanceof Element ? next.closest("button, summary") : null);
             const top = pressed?.getBoundingClientRect().top;
             flushSync(() => onCommit(input.valueAsNumber));
             if (pressed?.isConnected && top !== undefined) {

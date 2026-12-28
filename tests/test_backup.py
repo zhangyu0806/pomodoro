@@ -119,6 +119,28 @@ class BackupTest(BrowserTest):
             self.click("选择备份")
         self.check("24:59", 0)
 
+    def test_large_text_can_open_backup_at_viewport_edge_while_editing(self):
+        self.page.set_viewport_size({"width": 320, "height": 568})
+        self.page.evaluate("document.documentElement.style.fontSize = '32px'")
+        self.click("恢复默认时长")
+        self.click("开始")
+        self.clock.fast_forward(1_250)
+        self.page.get_by_role("spinbutton", name="专注分钟数").fill("39")
+        # The text can be visible while the bottom of the summary is clipped.
+        # Press at that position without letting the driver center it first.
+        x, y = self.page.get_by_text("本地备份与恢复", exact=True).evaluate("""node => {
+            const rect = node.getBoundingClientRect();
+            window.scrollBy(0, rect.top + rect.height / 2 - (innerHeight - 21));
+            const pos = node.getBoundingClientRect();
+            return [pos.left + pos.width / 2, pos.top + pos.height / 2];
+        }""")
+        self.assertTrue(self.page.evaluate("xy => !!document.elementFromPoint(...xy)?.closest('summary')", [x, y]))
+        self.page.mouse.click(x, y)
+        expect(self.page.get_by_role("button", name="导出备份")).to_be_visible()
+        session = json.loads(self.download())["session"]
+        self.assertEqual(session["durations"]["focus"], 39)
+        self.assertEqual(session["timer"]["remainingMs"], 25 * 60_000 - 1_250)
+
     def test_export_sees_minutes_committed_by_blur_during_the_same_tap(self):
         self.open_backup()
         self.page.get_by_role("spinbutton", name="专注分钟数").fill("40")
