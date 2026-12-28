@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { createBackup, MAX_BACKUP_BYTES, readBackup, type Backup, type RestorePoint } from "../backup";
 import { downloadFile } from "../download";
+import { previewHistory, type FocusDay } from "../history";
 import { formatTime, MODE_NAMES, type Session } from "../session";
 import { Button } from "./Button";
 import { OfflineStatus } from "./OfflineStatus";
 
 interface Props {
   rounds: number;
+  week: FocusDay[];
   sessionForExport: () => Session;
   snapshot: string;
   applyBackup: (next: Session, expected: string) => RestorePoint | null;
@@ -15,7 +17,7 @@ interface Props {
 type Transfer = { kind: "download" | "copy"; text: string } | { kind: "paste" };
 const textArea = "w-full min-w-0 p-2 type-mono bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[var(--radius-input)]";
 
-export function LocalBackup({ rounds, sessionForExport, snapshot, applyBackup }: Props) {
+export function LocalBackup({ rounds, week, sessionForExport, snapshot, applyBackup }: Props) {
   const picker = useRef<HTMLInputElement>(null);
   const exportButton = useRef<HTMLButtonElement>(null);
   const pasteButton = useRef<HTMLButtonElement>(null);
@@ -93,6 +95,7 @@ export function LocalBackup({ rounds, sessionForExport, snapshot, applyBackup }:
   }
 
   const incoming = preview?.backup.session;
+  const stats = incoming && previewHistory(week, incoming.timer);
   return (
     <details
       className="w-full compact:col-span-2 mt-r3 pt-r2 border-t border-[var(--color-border)] type-body-sm"
@@ -177,14 +180,18 @@ export function LocalBackup({ rounds, sessionForExport, snapshot, applyBackup }:
             <Button variant="ghost" onClick={undoRestore}>撤销恢复</Button>
           </div>
         )}
-        {preview && incoming && (
+        {preview && incoming && stats && (
           <div className="mt-3 grid gap-2">
             <p>{new Date(preview.backup.createdAt).toLocaleString("zh-CN")} · 累计 {incoming.timer.rounds} 轮</p>
+            <p>今天 {stats.today.rounds} 轮 · {stats.today.minutes} 分钟，近 7 天 {stats.rounds} 轮 · {stats.minutes} 分钟</p>
             <p>专注 {incoming.durations.focus} 分钟 · 短休 {incoming.durations.short} 分钟 · 长休 {incoming.durations.long} 分钟</p>
             <p>
               {MODE_NAMES[incoming.timer.mode]}{incoming.timer.paused ? "已暂停" : incoming.timer.remainingMs ? "待开始" : "已结束"}
               {" · "}{formatTime(Math.ceil(incoming.timer.remainingMs / 1000))}
             </p>
+            {stats.reducedDays > 0 && (
+              <p className="font-medium">恢复后，近 7 天中有 {stats.reducedDays} 天的专注轮数或时长将减少。</p>
+            )}
             <p>恢复将替换本机的计时、时长和统计（当前累计 {rounds} 轮）。需要保留原记录时，请先导出备份。</p>
             <div className="flex flex-wrap gap-2">
               <Button variant="ghost" onClick={closePreview}>取消</Button>

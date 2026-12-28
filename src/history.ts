@@ -60,6 +60,25 @@ export function recentDays(today: number, totals: Totals): FocusDay[] {
     const day = dayKey(date);
     // Calendar days can span 23 or 25 hours when local daylight saving changes.
     date.setDate(date.getDate() - 1);
-    return records.find((entry) => entry.day === day) ?? { day, rounds: 0, minutes: 0 };
+    return recordOn(records, day);
   });
+}
+
+function recordOn(records: FocusDay[], day: string) {
+  return records.find((entry) => entry.day === day) ?? { day, rounds: 0, minutes: 0 };
+}
+
+export function sumDays(days: FocusDay[]) {
+  return {
+    rounds: days.reduce((total, day) => total + day.rounds, 0),
+    minutes: days.reduce((total, day) => total + day.minutes, 0),
+  };
+}
+
+// Compare the calendar days currently on screen, even for an older backup.
+export function previewHistory(week: FocusDay[], incoming: Totals) {
+  const records = recorded(incoming);
+  const next = week.map(({ day }) => recordOn(records, day));
+  const reduced = next.filter((day, i) => day.rounds < week[i].rounds || day.minutes < week[i].minutes);
+  return { today: next[0], ...sumDays(next), reducedDays: reduced.length };
 }

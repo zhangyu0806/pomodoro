@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { FocusDay } from "../history";
+import { sumDays, type FocusDay } from "../history";
 
 interface Props {
   days: FocusDay[];
@@ -10,8 +10,7 @@ interface Props {
 export function FocusHistory({ days, rounds, storageError }: Props) {
   const [open, setOpen] = useState(false);
   const today = days[0];
-  const count = days.reduce((total, day) => total + day.rounds, 0);
-  const minutes = days.reduce((total, day) => total + day.minutes, 0);
+  const { rounds: count, minutes } = sumDays(days);
   const peak = Math.max(1, ...days.map((day) => day.minutes));
 
   return (
