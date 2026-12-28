@@ -12,6 +12,9 @@ const KEY = "pomodoro:v1";
 const CHECKPOINT = "pomodoro:checkpoint";
 const LONG_BREAK_INTERVAL = 4;
 
+// Only this page can undo a discard. Statistics stay in the current timer.
+type TimerView = Session & { discarded?: Pick<Timer, "mode" | "durationMs" | "remainingMs"> };
+
 function loadSession(raw: string | null) {
   return restore(raw, readStorage(CHECKPOINT));
 }
@@ -71,7 +74,7 @@ export function useTimer() {
   const [recovery, setRecovery] = useState<Backup | null>(null);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("saved");
   const pageOnly = saveStatus === "temporary";
-  const [{ durations, timer }, setSession] = useState(() => loadSession(initial));
+  const [{ durations, timer, discarded }, setSession] = useState<TimerView>(() => loadSession(initial));
   const [today, setToday] = useState(() => new Date().setHours(0, 0, 0, 0));
   const reschedule = useRef<((now: number, target: number | null) => void) | null>(null);
   const { mode, deadline, remainingMs, durationMs, rounds, daily, history } = timer;
@@ -223,9 +226,21 @@ export function useTimer() {
     if (!syncTimerAction()) return;
     const { now, update } = readClock();
     reschedule.current?.(now, null);
-    setSession(({ durations, timer }) => ({
-      durations, timer: freshTimer(next, durations[next], update(timer)),
-    }));
+    setSession(({ durations, timer }) => {
+      const prior = update(timer);
+      const { mode, durationMs, remainingMs } = prior;
+      return {
+        durations, timer: freshTimer(next, durations[next], prior),
+        discarded: prior.deadline !== null || isPaused(prior) ? { mode, durationMs, remainingMs } : undefined,
+      };
+    });
+  }
+
+  function undoDiscard() {
+    if (!discarded || sync()) return false;
+    reschedule.current?.(Date.now(), null);
+    setSession({ durations, timer: { ...timer, ...discarded, paused: true } });
+    return true;
   }
 
   function startNext() {
@@ -331,9 +346,9 @@ export function useTimer() {
     mode, rounds, running, paused, durations, switchMode, toggleTimer, setDuration, resetDurations, saveStatus,
     week, sessionForExport, snapshot, syncSnapshot, checkFileSession, applyBackup,
     recovery, dismissRecovery: () => setRecovery(null),
-    nextMode, startNext, durationChanged: durations[mode] * 60_000 !== durationMs,
+    nextMode, startNext, discarded, undoDiscard, durationChanged: durations[mode] * 60_000 !== durationMs,
     hasCustomDurations: MODES.some((m) => durations[m] !== DEFAULTS[m]),
-    remaining: Math.ceil(remainingMs / 1000),
+    deadline, pausedMs: paused ? remainingMs : null, remaining: Math.ceil(remainingMs / 1000),
     progress: 1 - remainingMs / durationMs,
   };
 }

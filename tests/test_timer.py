@@ -805,6 +805,162 @@ class TimerTest(BrowserTest):
         self.page.reload()
         self.check("00:00", 1)
 
+    def test_held_pause_cannot_start_the_next_round_at_the_deadline(self):
+        for index, device in enumerate(("keyboard", "pointer")):
+            self.click("开始" if index == 0 else "重来")
+            self.clock.fast_forward(59_890)
+            pause = self.page.get_by_role("button", name="暂停", exact=True)
+            if device == "keyboard":
+                pause.focus()
+                self.page.keyboard.down("Space")
+            else:
+                pause.hover()
+                self.page.mouse.down()
+            self.clock.fast_forward(220)
+            self.check("00:00", index + 1)
+            if device == "keyboard":
+                self.page.keyboard.up("Space")
+            else:
+                self.page.mouse.up()
+            self.check("00:00", index + 1)
+            expect(self.page.get_by_role("status")).to_have_text("专注已完成")
+        self.click("开始短休")
+        self.check("05:00", 2)
+
+    def test_held_control_cannot_reset_or_pause_a_new_round_from_another_tab(self):
+        self.click("开始")
+        self.clock.fast_forward(3_000)
+        self.click("重置")
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        for button in ("撤销重置", "暂停", "短休"):
+            self.page.get_by_role("button", name=button, exact=True).focus()
+            self.page.keyboard.down("Space")
+            if button != "撤销重置":
+                other.get_by_role("button", name="重置", exact=True).click()
+            other.get_by_role("button", name="开始", exact=True).click()
+            saved = other.evaluate("localStorage.getItem('pomodoro:v1')")
+            expect(self.page.get_by_role("status")).to_have_text("专注中")
+            self.clock.fast_forward(2_000)
+            self.check("00:58", 0)
+            self.page.keyboard.up("Space")
+            expect(self.page.get_by_role("status")).to_have_text("专注中")
+            self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+        self.click("暂停")
+        self.check("00:58", 0)
+
+    def test_holding_enter_or_crossing_a_tick_has_only_one_effect(self):
+        start = self.page.get_by_role("button", name="开始", exact=True)
+        start.focus()
+        self.page.keyboard.down("Enter")
+        self.clock.fast_forward(1_250)
+        self.page.keyboard.down("Enter")  # Auto-repeat while the same key is held.
+        self.page.keyboard.up("Enter")
+        expect(self.page.get_by_role("status")).to_have_text("专注中")
+        self.page.keyboard.down("Space")
+        self.clock.fast_forward(1_250)
+        self.page.keyboard.up("Space")
+        expect(self.page.get_by_role("status")).to_have_text("专注已暂停")
+        self.check("00:58", 0)
+        self.page.keyboard.press("Enter")
+        self.clock.fast_forward(57_500)
+        self.check_today(1, 1)
+
+    def test_reset_then_type_minutes_and_start_in_one_click(self):
+        self.click("开始")
+        self.clock.fast_forward(10_000)
+        self.click("重置")
+        undo = self.page.get_by_role("button", name="撤销重置")
+        expect(undo).to_be_visible()
+        self.page.get_by_role("spinbutton", name="专注分钟数").fill("3")
+        self.click("开始")  # Blur commits the new duration and dismisses Undo.
+        expect(undo).to_have_count(0)
+        expect(self.page.get_by_role("status")).to_have_text("专注中")
+        self.clock.fast_forward(180_000)
+        self.check_today(1, 3)
+
+    def test_undo_reset_freezes_progress_without_changing_next_duration(self):
+        self.click("开始")
+        self.clock.fast_forward(12_250)
+        self.page.get_by_role("slider", name="专注时长").press("ArrowRight")
+        self.page.get_by_role("button", name="重置", exact=True).press("Enter")
+        self.check("02:00", 0)
+        undo = self.page.get_by_role("button", name="撤销重置")
+        expect(undo).to_be_focused()
+        expect(undo).to_have_accessible_description("找回专注 00:48，保持暂停")
+        self.clock.fast_forward(120_000)
+        self.page.keyboard.press("Space")
+        self.check("00:48", 0)
+        expect(self.page.get_by_role("button", name="继续")).to_be_focused()
+        expect(self.page.get_by_text("下轮专注 2 分钟")).to_be_visible()
+        expect(undo).to_have_count(0)
+        self.page.reload()
+        self.click("继续")
+        self.clock.fast_forward(47_749)
+        self.check("00:01", 0)
+        self.clock.fast_forward(1)
+        self.check_today(1, 1)
+        self.click("重来")
+        self.check("02:00", 1)
+
+    def test_undo_mode_change_recovers_paused_break_but_not_an_expired_focus(self):
+        self.click("开始")
+        self.clock.set_system_time(datetime(2026, 1, 1, 0, 2, tzinfo=timezone.utc))
+        self.click("短休")
+        self.check("05:00", 1)
+        self.check_today(1, 1)
+        undo = self.page.get_by_role("button", name="撤销切换")
+        expect(undo).to_have_count(0)
+        self.click("开始")
+        self.clock.fast_forward(30_400)
+        self.click("暂停")
+        self.click("长休")
+        self.check("15:00", 1)
+        self.clock.fast_forward(900_000)
+        undo.click()
+        self.check("04:30", 1)
+        expect(self.page.get_by_role("status")).to_have_text("短休已暂停")
+        self.click("继续")
+        self.clock.fast_forward(269_600)
+        self.check("00:00", 1)
+        self.check_today(1, 1)
+
+    def test_reset_undo_is_local_and_cannot_overwrite_a_missed_start(self):
+        other = self.delay_tab_events()
+        self.click("开始")
+        self.clock.fast_forward(15_000)
+        self.click("重置")
+        undo = self.page.get_by_role("button", name="撤销重置")
+        expect(undo).to_be_visible()
+        expect(other.get_by_role("button", name="撤销重置")).to_have_count(0)
+        other.get_by_role("button", name="开始", exact=True).click()
+        self.clock.fast_forward(5_000)
+        saved = other.evaluate("localStorage.getItem('pomodoro:v1')")
+        undo.click()
+        self.check("00:55", 0)
+        expect(undo).to_have_count(0)
+        self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+        self.clock.fast_forward(55_000)
+        self.check_today(1, 1)
+
+    def test_reset_undo_ends_on_edit_new_round_or_reload(self):
+        undo = self.page.get_by_role("button", name="撤销重置")
+        for action in ("edit", "start", "reload"):
+            self.click("开始")
+            self.clock.fast_forward(3_000)
+            self.click("重置")
+            expect(undo).to_be_visible()
+            if action == "edit":
+                self.page.get_by_role("slider", name="短休时长").press("Home")
+            elif action == "start":
+                self.click("开始")
+                expect(undo).to_have_count(0)
+                self.clock.fast_forward(60_000)
+                self.click("重置")
+            else:
+                self.page.reload()
+            expect(undo).to_have_count(0)
+
     def test_reset_and_breaks_do_not_credit_focus(self):
         self.click("开始")
         self.clock.run_for(1_000)

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, type HTMLAttributes } from "react";
 import { Button } from "./components/Button";
 import { FocusHistory } from "./components/FocusHistory";
 import { LocalBackup } from "./components/LocalBackup";
@@ -13,8 +13,8 @@ export default function App() {
   const timerDisplay = useRef<HTMLSpanElement>(null);
   const focusDuration = useRef<HTMLInputElement>(null);
   const {
-    mode, rounds, running, paused, durations, switchMode, toggleTimer, setDuration, remaining, progress,
-    nextMode, startNext, resetDurations, durationChanged, hasCustomDurations, week, saveStatus,
+    mode, rounds, running, paused, deadline, pausedMs, durations, switchMode, toggleTimer, setDuration, remaining, progress,
+    nextMode, startNext, discarded, undoDiscard, resetDurations, durationChanged, hasCustomDurations, week, saveStatus,
     sessionForExport, snapshot, syncSnapshot, checkFileSession, applyBackup, recovery, dismissRecovery,
   } = useTimer();
   const time = formatTime(remaining);
@@ -24,6 +24,33 @@ export default function App() {
     : running ? `${name}中` : paused ? `${name}已暂停` : name;
   const action = running ? "暂停" : paused ? "继续" : finished ? `开始${MODE_NAMES[nextMode]}` : "开始";
   const title = finished ? status : `${time} ${status}`;
+
+  // Space and pointer clicks activate on release. Keep focus on the same
+  // button, but never turn a held Pause into Start break or Undo into Reset.
+  const press = useRef<{ target: EventTarget; pointer: boolean; stale?: boolean } | null>(null);
+  useLayoutEffect(() => {
+    // Blurring a minute input can dismiss Undo while Start is being pressed.
+    // Only a change to the round itself should invalidate that press.
+    if (press.current) press.current.stale = true;
+  }, [mode, action, rounds, deadline, pausedMs]);
+  const timerControls: HTMLAttributes<HTMLDivElement> = {
+    onPointerDown(event) {
+      if (event.button === 0) press.current = { target: event.target, pointer: true };
+    },
+    onPointerCancel() { press.current = null; },
+    onKeyDown(event) {
+      if (event.key !== " " && event.key !== "Enter") return;
+      if (event.repeat) event.preventDefault();
+      else press.current = { target: event.target, pointer: false };
+    },
+    onClickCapture(event) {
+      const held = press.current;
+      press.current = null;
+      if (held?.stale && held.target === event.target && held.pointer === (event.detail > 0)) {
+        event.stopPropagation();
+      }
+    },
+  };
 
   function reviewLocalData() {
     syncPreferences();
@@ -83,7 +110,7 @@ export default function App() {
       </header>
 
       <main className="max-w-[34rem] mx-auto px-6 py-section-md [@media(max-height:42rem)]:py-r3 flex flex-col items-center compact:grid compact:grid-cols-[12rem_1fr] compact:gap-x-r3 compact:justify-items-center">
-        <div className="flex border-[1.5px] border-[var(--color-border)] rounded-[var(--radius-button)] overflow-hidden mb-8 [@media(min-height:36rem)]:mb-section-sm compact:mb-0">
+        <div {...timerControls} className="flex border-[1.5px] border-[var(--color-border)] rounded-[var(--radius-button)] overflow-hidden mb-8 [@media(min-height:36rem)]:mb-section-sm compact:mb-0">
           {MODES.map((m) => (
             <button
               key={m}
@@ -117,7 +144,7 @@ export default function App() {
           </div>
         </div>
 
-        <div className="flex flex-wrap justify-center gap-3 mb-4 compact:mb-0">
+        <div {...timerControls} className="flex flex-wrap justify-center gap-3 mb-4 compact:mb-0">
           <Button ref={primaryAction} variant="cta" onClick={() => handleTimer()}>
             {action}
           </Button>
@@ -126,8 +153,15 @@ export default function App() {
               重来
             </Button>
           )}
-          <Button variant="ghost" onClick={() => switchMode(mode)}>
-            重置
+          <Button
+            variant="ghost"
+            title={discarded ? `找回${MODE_NAMES[discarded.mode]} ${formatTime(Math.ceil(discarded.remainingMs / 1000))}，保持暂停` : undefined}
+            onClick={() => {
+              if (!discarded) switchMode(mode);
+              else if (undoDiscard()) primaryAction.current?.focus();
+            }}
+          >
+            {!discarded ? "重置" : discarded.mode === mode ? "撤销重置" : "撤销切换"}
           </Button>
         </div>
 
