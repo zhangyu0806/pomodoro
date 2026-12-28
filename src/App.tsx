@@ -14,7 +14,7 @@ export default function App() {
   const focusDuration = useRef<HTMLInputElement>(null);
   const {
     mode, rounds, running, paused, durations, switchMode, toggleTimer, setDuration, remaining, progress,
-    nextMode, startNext, resetDurations, durationChanged, hasCustomDurations, week, storageError,
+    nextMode, startNext, resetDurations, durationChanged, hasCustomDurations, week, saveStatus,
     sessionForExport, snapshot, syncSnapshot, checkFileSession, applyBackup, recovery, dismissRecovery,
   } = useTimer();
   const time = formatTime(remaining);
@@ -131,7 +131,7 @@ export default function App() {
           </Button>
         </div>
 
-        <FocusHistory days={week} rounds={rounds} storageError={storageError} onOpen={reviewLocalData} />
+        <FocusHistory days={week} rounds={rounds} saveStatus={saveStatus} onOpen={reviewLocalData} />
 
         <div className="w-full compact:col-span-2 compact:mt-r3 flex flex-wrap items-center justify-between gap-1 pb-2 mb-4 border-b-[1.5px] border-[var(--color-border)]">
           <h2 className="type-h3">时长设置</h2>
@@ -178,7 +178,7 @@ export default function App() {
           ))}
         </div>
         <LocalBackup
-          rounds={rounds} week={week} sessionForExport={sessionForExport} snapshot={snapshot}
+          rounds={rounds} week={week} saveStatus={saveStatus} sessionForExport={sessionForExport} snapshot={snapshot}
           reviewSnapshot={reviewLocalData} applyBackup={applyBackup}
           recovery={recovery} dismissRecovery={dismissRecovery}
         />

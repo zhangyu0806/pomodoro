@@ -1,18 +1,20 @@
 import { Fragment, useEffect, useRef, useState } from "react";
-import { createBackup, MAX_BACKUP_BYTES, readBackup, type Backup, type RestorePoint } from "../backup";
+import { createBackup, MAX_BACKUP_BYTES, readBackup, type Backup, type RestorePoint, type RestoreResult } from "../backup";
 import { downloadFile } from "../download";
 import { previewHistory, type FocusDay } from "../history";
 import { formatTime, MODES, MODE_NAMES, type Session } from "../session";
+import type { SaveStatus } from "../storage";
 import { Button } from "./Button";
 import { OfflineStatus } from "./OfflineStatus";
 
 interface Props {
   rounds: number;
+  saveStatus: SaveStatus;
   week: FocusDay[];
   sessionForExport: () => Session;
   snapshot: string;
   reviewSnapshot: () => string;
-  applyBackup: (next: Session, expected: string) => RestorePoint | null;
+  applyBackup: (next: Session, expected: string, temporary?: boolean) => RestoreResult;
   recovery: Backup | null;
   dismissRecovery: () => void;
 }
@@ -21,7 +23,7 @@ type Transfer = { kind: "download" | "copy"; text: string } | { kind: "paste" };
 const textArea = "w-full min-w-0 p-2 type-mono bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[var(--radius-input)]";
 
 export function LocalBackup({
-  rounds, week, sessionForExport, snapshot, reviewSnapshot, applyBackup, recovery, dismissRecovery,
+  rounds, week, saveStatus, sessionForExport, snapshot, reviewSnapshot, applyBackup, recovery, dismissRecovery,
 }: Props) {
   const picker = useRef<HTMLInputElement>(null);
   const exportButton = useRef<HTMLButtonElement>(null);
@@ -30,7 +32,7 @@ export function LocalBackup({
   const chooseButton = useRef<HTMLButtonElement>(null);
   const selection = useRef(0);
   const [open, setOpen] = useState(false);
-  const [preview, setPreview] = useState<{ backup: Backup; before: string } | null>(null);
+  const [preview, setPreview] = useState<{ backup: Backup; before: string; blocked?: boolean } | null>(null);
   const [message, setMessage] = useState("");
   const [undo, setUndo] = useState<RestorePoint | null>(null);
   const [transfer, setTransfer] = useState<Transfer | null>(null);
@@ -77,20 +79,28 @@ export function LocalBackup({
 
   function closePreview() {
     setPreview(null);
+    setMessage("");
     chooseButton.current?.focus();
   }
 
-  function confirm() {
+  function confirm(temporary: boolean) {
     if (!preview) return;
-    const restored = applyBackup(preview.backup.session, preview.before);
+    const restored = applyBackup(preview.backup.session, preview.before, temporary);
+    if (restored === "unavailable") {
+      setPreview({ ...preview, blocked: true });
+      setMessage("本机存储不可用，未恢复备份。可以重试或仅在本页恢复。");
+      return;
+    }
     if (restored && restored.after !== snapshot) setUndo(restored);
     closePreview();
-    setMessage(restored ? "已恢复时长、进度和专注统计。" : "本机进度已变更或存储不可用，未恢复备份。");
+    if (!restored) setMessage("进度已变更，未恢复备份。请重新预览。");
+    else setMessage(temporary ? "备份已恢复到本页。刷新或关闭前请导出备份。" : "已恢复时长、进度和专注统计。");
   }
 
   function undoRestore() {
     if (!undo) return;
-    if (!applyBackup(undo.previous, undo.after)) {
+    const restored = applyBackup(undo.previous, undo.after);
+    if (!restored || restored === "unavailable") {
       setMessage("本机进度已变更或存储不可用，未撤销恢复。");
       return;
     }
@@ -100,6 +110,8 @@ export function LocalBackup({
   }
 
   const incoming = preview?.backup.session;
+  const pageOnly = saveStatus === "temporary";
+  const offerTemporary = saveStatus !== "saved" || preview?.blocked;
   const stats = incoming && previewHistory(week, incoming.timer);
   const changedMode = incoming && incoming.timer.durationMs !== incoming.durations[incoming.timer.mode] * 60_000
     ? incoming.timer.mode : null;
@@ -229,10 +241,19 @@ export function LocalBackup({
             {stats.reducedDays > 0 && (
               <p className="font-medium">恢复后，近 7 天中有 {stats.reducedDays} 天的专注轮数或时长将减少。</p>
             )}
-            <p>恢复将替换本机的计时、时长和统计（当前累计 {rounds} 轮）。需要保留原记录时，请先导出备份。</p>
+            <p>
+              {pageOnly ? "恢复将替换本页" : "「确认恢复」将替换本机"}的计时、时长和统计（当前累计 {rounds} 轮）。
+              需要保留原记录时，请先导出备份。
+            </p>
+            {offerTemporary && (
+              <p>选择「仅在本页恢复」不会改动本机存档或其他窗口的计时。刷新或关闭后，本页进度会丢失。</p>
+            )}
             <div className="flex flex-wrap gap-2">
               <Button variant="ghost" onClick={closePreview}>取消</Button>
-              <Button variant="cta" onClick={confirm}>确认恢复</Button>
+              {!pageOnly && <Button variant="cta" onClick={() => confirm(false)}>确认恢复</Button>}
+              {offerTemporary && (
+                <Button variant={pageOnly ? "cta" : "ghost"} onClick={() => confirm(true)}>仅在本页恢复</Button>
+              )}
             </div>
           </div>
         )}

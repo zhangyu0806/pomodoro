@@ -1,14 +1,15 @@
 import { useState } from "react";
 import { sumDays, type FocusDay } from "../history";
+import type { SaveStatus } from "../storage";
 
 interface Props {
   days: FocusDay[];
   rounds: number;
-  storageError: boolean;
+  saveStatus: SaveStatus;
   onOpen: () => void;
 }
 
-export function FocusHistory({ days, rounds, storageError, onOpen }: Props) {
+export function FocusHistory({ days, rounds, saveStatus, onOpen }: Props) {
   const [open, setOpen] = useState(false);
   const today = days[0];
   const { rounds: count, minutes } = sumDays(days);
@@ -37,8 +38,11 @@ export function FocusHistory({ days, rounds, storageError, onOpen }: Props) {
             <path d="M2 4l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" />
           </svg>
         </button>
-        {storageError && (
-          <p role="note" className="w-full text-center">本地存储不可用，进度可能未同步。刷新或关闭前请导出备份。</p>
+        {saveStatus !== "saved" && (
+          <p role="note" className="w-full text-center">
+            {saveStatus === "temporary" ? "进度仅在本页保留，不会同步。" : "本地存储不可用，进度可能未同步。"}
+            刷新或关闭前请导出备份。
+          </p>
         )}
       </div>
       <section id="focus-history" hidden={!open} className="w-full compact:col-span-2 mb-section-sm">

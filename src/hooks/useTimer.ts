@@ -1,8 +1,8 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { createBackup, type Backup, type RestorePoint } from "../backup";
+import { createBackup, type Backup, type RestoreResult } from "../backup";
 import { recentDays } from "../history";
-import { readStorage, writeStorage } from "../storage";
+import { readStorage, writeStorage, type SaveStatus } from "../storage";
 import {
   DEFAULTS, MODES, advance, configure, freshTimer, isPaused, restore, start, validMinutes,
   type Mode, type Session, type Timer,
@@ -69,7 +69,8 @@ export function useTimer() {
   const pending = useRef<string | null>(null);
   const unsaved = useRef<string | null>(null);
   const [recovery, setRecovery] = useState<Backup | null>(null);
-  const [storageError, setStorageError] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>("saved");
+  const pageOnly = saveStatus === "temporary";
   const [{ durations, timer }, setSession] = useState(() => loadSession(initial));
   const [today, setToday] = useState(() => new Date().setHours(0, 0, 0, 0));
   const reschedule = useRef<((now: number, target: number | null) => void) | null>(null);
@@ -83,12 +84,14 @@ export function useTimer() {
 
   // A suspended tab may wake before its storage events arrive.
   const sync = useCallback((): Session | null => {
+    // An explicit page-only import must never reconnect to the shared timer.
+    if (pageOnly) return null;
     function failedSave() {
       const edit = pending.current;
       // A fresh page opened while storage was unavailable may have no edits.
       const untouched = stored.current === null && edit === EMPTY_SESSION;
       unsaved.current = !untouched && edit !== stored.current ? edit : null;
-      setStorageError(true);
+      setSaveStatus("unavailable");
     }
     const raw = readStorage(KEY);
     if (raw === undefined) {
@@ -129,23 +132,24 @@ export function useTimer() {
     stored.current = next ?? raw;
     pending.current = null;
     unsaved.current = null;
-    setStorageError(false);
+    setSaveStatus("saved");
     return received;
-  }, [deadline, readClock]);
+  }, [deadline, readClock, pageOnly]);
 
   const snapshot = savedSession({ durations, timer });
   // A reload immediately after the UI changes must see the same saved state.
   useLayoutEffect(() => {
+    if (pageOnly) return;
     pending.current = snapshot;
     sync();
-  }, [snapshot, sync]);
+  }, [snapshot, sync, pageOnly]);
 
   const checkFileSession = useCallback(() => {
     // Do not retry failed writes or displace unsaved edits on a passive check.
-    if (pending.current !== null) return;
+    if (pageOnly || pending.current !== null) return;
     const raw = readStorage(KEY);
     if (raw !== undefined && raw !== stored.current) sync();
-  }, [sync]);
+  }, [sync, pageOnly]);
 
   // A user action may arrive before the first timer callback after sleep.
   // Settle the original round before editing settings or exporting a copy.
@@ -171,11 +175,13 @@ export function useTimer() {
     return protectLocal ? { durations, timer: readClock().update(timer) } : current;
   }
 
-  function applyBackup(next: Session, expected: string): RestorePoint | null {
+  function applyBackup(next: Session, expected: string, temporary = false): RestoreResult {
+    const isolated = pageOnly || temporary;
     // Do not replace changes from another tab or an edit made during the preview.
-    if (expected !== snapshot || stored.current !== readStorage(KEY)) {
+    const shared = isolated ? null : readStorage(KEY);
+    if (expected !== snapshot || (!isolated && stored.current !== shared)) {
       reviewSession();
-      return null;
+      return expected === snapshot && shared === undefined ? "unavailable" : null;
     }
     const { now, target, update } = readClock();
     // A restore or undo can leave both deadlines null, so the effect won't rerun.
@@ -189,11 +195,13 @@ export function useTimer() {
     const raw = JSON.stringify(restored);
     // Access may have returned while the preview stayed open. The read above
     // verified the current save, so let this write determine availability.
-    if (!writeStorage(KEY, raw)) return null;
-    stored.current = raw;
+    if (!isolated) {
+      if (!writeStorage(KEY, raw)) return "unavailable";
+      stored.current = raw;
+    }
     pending.current = null;
     unsaved.current = null;
-    setStorageError(false);
+    setSaveStatus(isolated ? "temporary" : "saved");
     setSession(restored);
     // Freeze the outgoing timer at confirmation, not at preview or undo time.
     const previous = createBackup({ durations, timer: update(timer) }, now).session;
@@ -283,7 +291,7 @@ export function useTimer() {
       const left = schedule(now, target);
       if ((event || left <= 0 || target !== deadline) && sync()) return;
       if (deadline === null) return;
-      if (event === "checkpoint" && target === deadline && left > 0 && stored.current === readStorage(KEY)) {
+      if (!pageOnly && event === "checkpoint" && target === deadline && left > 0 && stored.current === readStorage(KEY)) {
         writeStorage(CHECKPOINT, JSON.stringify({ deadline, seen: now }));
       }
       setSession((state) => state.timer.deadline === deadline
@@ -317,10 +325,10 @@ export function useTimer() {
       window.removeEventListener("focus", refresh);
       window.removeEventListener("pagehide", onPageState);
     };
-  }, [deadline, readClock, sync]);
+  }, [deadline, readClock, sync, pageOnly]);
 
   return {
-    mode, rounds, running, paused, durations, switchMode, toggleTimer, setDuration, resetDurations, storageError,
+    mode, rounds, running, paused, durations, switchMode, toggleTimer, setDuration, resetDurations, saveStatus,
     week, sessionForExport, snapshot, syncSnapshot, checkFileSession, applyBackup,
     recovery, dismissRecovery: () => setRecovery(null),
     nextMode, startNext, durationChanged: durations[mode] * 60_000 !== durationMs,

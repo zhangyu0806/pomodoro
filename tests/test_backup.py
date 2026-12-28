@@ -387,6 +387,84 @@ class BackupTest(BrowserTest):
         self.page.reload()
         self.check("02:00", 0)
 
+    def test_page_only_restore_stays_private_after_storage_returns_until_reload(self):
+        self.open_backup()
+        self.click("开始")
+        self.clock.fast_forward(60_000)
+        self.click("重来")
+        self.clock.fast_forward(12_250)
+        self.click("暂停")
+        raw = self.download()
+        self.click("重置")
+        self.click("恢复默认时长")
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        self.page.evaluate("""() => {
+            const read = Storage.prototype.getItem, write = Storage.prototype.setItem;
+            window.writes = [];
+            window.reconnect = () => { Storage.prototype.getItem = read; };
+            Storage.prototype.getItem = () => { throw new DOMException('blocked', 'SecurityError'); };
+            Storage.prototype.setItem = function(key, value) {
+                if (key.startsWith('pomodoro:')) writes.push(key);
+                return write.call(this, key, value);
+            };
+            window.dispatchEvent(new Event('focus'));
+        }""")
+        self.click("粘贴备份")
+        self.page.get_by_role("textbox", name="粘贴备份内容").fill(raw.decode())
+        self.click("预览备份")
+        self.click("仅在本页恢复")
+        self.check("00:48", 1)
+        expect(self.page.get_by_role("note")).to_contain_text("仅在本页")
+        self.page.evaluate("reconnect(); window.dispatchEvent(new Event('focus'))")
+        self.assertEqual(json.loads(self.download())["session"], json.loads(raw)["session"])
+        self.click("撤销恢复")
+        self.check("25:00", 1)
+        self.select(raw)
+        expect(self.page.get_by_role("button", name="仅在本页恢复")).to_be_visible()
+        expect(self.page.get_by_role("button", name="确认恢复")).to_have_count(0)
+        self.click("仅在本页恢复")
+        other.get_by_role("button", name="开始", exact=True).click()
+        self.click("继续")
+        self.clock.fast_forward(10_000)
+        self.page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        self.check("00:38", 1)
+        self.clock.fast_forward(37_750)
+        self.check("00:00", 2)
+        self.check_today(2, 2)
+        self.assertEqual(json.loads(self.download())["session"]["timer"]["rounds"], 2)
+        self.assertEqual(self.page.evaluate("writes"), [])
+        expect(other.get_by_role("timer")).to_have_text("24:13")
+        self.page.reload()
+        self.check("24:13", 1)
+        expect(self.page.get_by_role("note")).to_have_count(0)
+
+    def test_failed_restore_offers_page_only_without_replacing_another_save(self):
+        self.open_backup()
+        raw = self.download()
+        self.click("恢复默认时长")
+        self.select(raw)
+        expect(self.page.get_by_role("button", name="确认恢复")).to_be_visible()
+        expect(self.page.get_by_role("button", name="仅在本页恢复")).to_have_count(0)
+        saved = self.page.evaluate("""() => {
+            const set = Storage.prototype.setItem;
+            window.reconnect = () => { Storage.prototype.setItem = set; };
+            Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError'); };
+            return localStorage.getItem('pomodoro:v1');
+        }""")
+        self.click("确认恢复")
+        expect(self.page.get_by_text("未恢复备份", exact=False)).to_be_visible()
+        self.check("25:00", 0)
+        self.page.evaluate("reconnect()")
+        self.click("仅在本页恢复")
+        self.check("01:00", 0)
+        self.click("开始")
+        self.clock.fast_forward(60_000)
+        self.check_today(1, 1)
+        self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+        self.page.reload()
+        self.check("25:00", 0)
+
     def test_restore_retries_after_write_access_returns_without_a_focus_event(self):
         self.open_backup()
         raw = self.download()
