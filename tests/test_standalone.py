@@ -163,6 +163,12 @@ class StandaloneTest(unittest.TestCase):
                              fresh.evaluate("localStorage.getItem('pomodoro:v1')"))
 
     def test_visible_file_catches_a_break_delivered_just_after_its_completion(self):
+        self.check_completion_handoff()
+
+    def test_returning_file_catches_a_break_after_receiving_its_completion(self):
+        self.check_completion_handoff(on_return=True)
+
+    def check_completion_handoff(self, on_return=False):
         with self.file_with_pending_writes() as (page, other):
             other.close()
             page.clock.fast_forward(25 * 60_000 - 12_789)
@@ -177,17 +183,22 @@ class StandaloneTest(unittest.TestCase):
             fresh.get_by_role("button", name="开始短休").click()
             expect(fresh.get_by_role("status")).to_have_text("短休中")
             started = fresh.evaluate("localStorage.getItem('pomodoro:v1')")
-            # The next idle check is 3.5 seconds away. WebKit can deliver the
-            # two real writes to the old window in separate batches.
-            page.evaluate("""([completed, started]) => {
+            # The next idle check is 3.5 seconds away. A returning window
+            # reads immediately. Deliver the second write 150 ms after either.
+            page.evaluate("""([completed, started, delay]) => {
                 const get = Storage.prototype.getItem, now = Date.now();
                 window.restoreReads = () => { Storage.prototype.getItem = get; };
                 Storage.prototype.getItem = function(key) {
                     if (key !== 'pomodoro:v1') return get.call(this, key);
-                    return Date.now() - now < 3650 ? completed : started;
+                    return Date.now() - now < delay ? completed : started;
                 };
-            }""", [completed, started])
-            page.clock.run_for(4_200)
+            }""", [completed, started, 150 if on_return else 3650])
+            if on_return:
+                page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+                expect(page.get_by_role("status")).to_have_text("专注已完成")
+                page.clock.run_for(700)
+            else:
+                page.clock.run_for(4_200)
             expect(page.get_by_role("status")).to_have_text("短休中")
             page.evaluate("restoreReads()")
             page.clock.run_for(8_500)

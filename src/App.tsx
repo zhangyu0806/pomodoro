@@ -115,8 +115,14 @@ export default function App() {
 
   // Visible file windows can share storage without receiving storage events
   // or BroadcastChannel messages. Leave web pages and hidden files event-driven.
+  const unsavedCompletion = useRef<string | undefined>(undefined);
+  const completion = finished ? runId : undefined;
   useEffect(() => {
     if (location.protocol !== "file:") return;
+    // Another window can save our failed completion and immediately start a
+    // break. The acknowledgement can arrive on return or during an idle check.
+    const confirmed = completion && unsavedCompletion.current === completion && saveStatus === "saved";
+    unsavedCompletion.current = saveStatus === "unavailable" ? completion : undefined;
     let interval: number | undefined;
     let followUp: number | undefined;
     function watch() {
@@ -124,20 +130,22 @@ export default function App() {
       window.clearTimeout(followUp);
       if (document.visibilityState === "visible") {
         interval = window.setInterval(() => {
-          // Check once more only when a previously unsaved completion arrives.
-          if (checkFileSession()) followUp = window.setTimeout(checkFileSession, 250);
+          checkFileSession();
           syncPreferences();
         }, 4000);
       }
     }
     watch();
+    if (confirmed && document.visibilityState === "visible") {
+      followUp = window.setTimeout(checkFileSession, 250);
+    }
     document.addEventListener("visibilitychange", watch);
     return () => {
       window.clearInterval(interval);
       window.clearTimeout(followUp);
       document.removeEventListener("visibilitychange", watch);
     };
-  }, [checkFileSession, syncPreferences]);
+  }, [checkFileSession, syncPreferences, completion, saveStatus]);
 
   return (
     <div className="@container min-h-screen bg-[var(--color-bg)] text-[var(--color-text)]">
