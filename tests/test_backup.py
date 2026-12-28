@@ -24,6 +24,57 @@ class BackupTest(BrowserTest):
             "name": "timer.json", "mimeType": "application/json", "buffer": raw,
         })
 
+    def miss_storage_events(self):
+        self.page.add_init_script("""for (const name of ['storage', 'focus', 'visibilitychange', 'pageshow']) {
+            window.addEventListener(name, e => e.stopImmediatePropagation(), true);
+        }""")
+        self.page.reload()
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        return other
+
+    def test_opening_history_and_backup_rechecks_missed_local_changes(self):
+        other = self.miss_storage_events()
+        other.get_by_role("button", name="开始", exact=True).click()
+        other.get_by_role("button", name="切到暗色").click()
+        self.clock.fast_forward(60_000)
+        self.check("01:00", 0)
+        self.click("近 7 天")
+        expect(self.page.get_by_role("table")).to_have_accessible_name("近 7 天共 1 轮 · 1 分钟")
+        expect(self.page.locator("html")).to_have_attribute("data-theme", "dark")
+        other.get_by_role("button", name="开始短休").click()
+        self.clock.fast_forward(12_500)
+        other.get_by_role("button", name="暂停").click()
+        saved = other.evaluate("localStorage.getItem('pomodoro:v1')")
+        self.open_backup()
+        expect(self.page.get_by_role("status")).to_have_text("短休已暂停")
+        self.check("04:48", 1)
+        self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+
+    def test_file_and_paste_compare_the_latest_save_but_keep_preview_conflict_checks(self):
+        other = self.miss_storage_events()
+        self.open_backup()
+        raw = self.download()
+        other.get_by_role("button", name="开始", exact=True).click()
+        self.clock.fast_forward(60_000)
+        self.select(raw)
+        expect(self.page.get_by_text("轮数或时长将减少", exact=False)).to_be_visible()
+        self.check_today(1, 1)
+        other.get_by_role("slider", name="专注时长").press("ArrowRight")
+        self.click("确认恢复")
+        expect(self.page.get_by_text("未恢复备份", exact=False)).to_be_visible()
+        other.get_by_role("button", name="重来").click()
+        self.clock.fast_forward(120_000)
+        self.click("粘贴备份")
+        self.page.get_by_role("textbox", name="粘贴备份内容").fill(raw.decode())
+        self.click("预览备份")
+        expect(self.page.get_by_text("当前累计 2 轮", exact=False)).to_be_visible()
+        self.click("确认恢复")
+        self.check("01:00", 0)
+        self.click("撤销恢复")
+        self.check_today(2, 3)
+        self.check("00:00", 2)
+
     def test_first_duration_edit_does_not_swallow_the_next_backup_click(self):
         self.page.set_viewport_size({"width": 320, "height": 568})
         field = self.page.get_by_role("spinbutton", name="专注分钟数")

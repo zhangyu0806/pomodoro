@@ -11,6 +11,7 @@ interface Props {
   week: FocusDay[];
   sessionForExport: () => Session;
   snapshot: string;
+  reviewSnapshot: () => string;
   applyBackup: (next: Session, expected: string) => RestorePoint | null;
   recovery: Backup | null;
   dismissRecovery: () => void;
@@ -20,7 +21,7 @@ type Transfer = { kind: "download" | "copy"; text: string } | { kind: "paste" };
 const textArea = "w-full min-w-0 p-2 type-mono bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[var(--radius-input)]";
 
 export function LocalBackup({
-  rounds, week, sessionForExport, snapshot, applyBackup, recovery, dismissRecovery,
+  rounds, week, sessionForExport, snapshot, reviewSnapshot, applyBackup, recovery, dismissRecovery,
 }: Props) {
   const picker = useRef<HTMLInputElement>(null);
   const exportButton = useRef<HTMLButtonElement>(null);
@@ -61,6 +62,7 @@ export function LocalBackup({
 
   async function choose(file: Blob) {
     const request = ++selection.current;
+    const before = reviewSnapshot();
     setPreview(null);
     setMessage("");
     const backup = await readBackup(file);
@@ -69,7 +71,7 @@ export function LocalBackup({
     if (backup) {
       if (transfer?.kind === "paste") chooseButton.current?.focus();
       setTransfer(null);
-      setPreview({ backup, before: snapshot });
+      setPreview({ backup, before });
     }
   }
 
@@ -125,7 +127,7 @@ export function LocalBackup({
         }
       }}
     >
-      <summary className="cursor-pointer py-1">
+      <summary className="cursor-pointer py-1" onClick={() => { if (!open) reviewSnapshot(); }}>
         <span>本地备份与恢复</span><span aria-live="polite">{recovery && " · 有未保存的进度"}</span>
       </summary>
       {open && <OfflineStatus />}

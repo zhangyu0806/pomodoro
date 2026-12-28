@@ -139,6 +139,13 @@ export function useTimer() {
     sync();
   }, [snapshot, sync]);
 
+  // A local file can share storage without receiving storage or focus events.
+  // Pin a preview to the save we just read, before the asynchronous file read.
+  function syncSnapshot() {
+    const latest = sync();
+    return latest ? savedSession(latest) : snapshot;
+  }
+
   function sessionForExport() {
     // If access returns on this very click, export the unsaved progress the
     // user could see. Otherwise honor any pause we missed from another tab.
@@ -288,7 +295,7 @@ export function useTimer() {
 
   return {
     mode, rounds, running, paused, durations, switchMode, toggleTimer, setDuration, resetDurations, storageError,
-    week, sessionForExport, snapshot, applyBackup,
+    week, sessionForExport, snapshot, syncSnapshot, applyBackup,
     recovery, dismissRecovery: () => setRecovery(null),
     nextMode, startNext, durationChanged: durations[mode] * 60_000 !== durationMs,
     hasCustomDurations: MODES.some((m) => durations[m] !== DEFAULTS[m]),

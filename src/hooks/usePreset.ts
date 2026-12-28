@@ -19,14 +19,15 @@ function usePreference<T extends string>(key: string, fallback: T, allowed: read
   const [value, setValue] = useState(() => read() ?? fallback);
   const stored = useRef(value);
 
+  const sync = useCallback(() => {
+    const next = read();
+    // A failed write should not undo the user's in-memory choice on focus.
+    if (next === undefined || next === stored.current) return;
+    stored.current = next;
+    setValue(next);
+  }, [read]);
+
   useEffect(() => {
-    const sync = () => {
-      const next = read();
-      // A failed write should not undo the user's in-memory choice on focus.
-      if (next === undefined || next === stored.current) return;
-      stored.current = next;
-      setValue(next);
-    };
     const onStorage = (event: StorageEvent) => {
       if (event.key === key || event.key === null) sync();
     };
@@ -39,19 +40,19 @@ function usePreference<T extends string>(key: string, fallback: T, allowed: read
       window.removeEventListener("focus", sync);
       document.removeEventListener("visibilitychange", sync);
     };
-  }, [key, read]);
+  }, [key, sync]);
 
   // Only explicit changes should write back to other tabs.
   const save = useCallback((next: T) => {
     setValue(next);
     if (writeStorage(key, next)) stored.current = next;
   }, [key]);
-  return [value, save] as const;
+  return [value, save, sync] as const;
 }
 
 export function usePreset() {
-  const [preset, setPreset] = usePreference(PRESET_KEY, "warm", PRESETS);
-  const [theme, setTheme] = usePreference(THEME_KEY, "light", THEMES);
+  const [preset, setPreset, syncPreset] = usePreference(PRESET_KEY, "warm", PRESETS);
+  const [theme, setTheme, syncTheme] = usePreference(THEME_KEY, "light", THEMES);
 
   useLayoutEffect(() => {
     const root = document.documentElement;
@@ -63,5 +64,10 @@ export function usePreset() {
     setTheme(theme === "light" ? "dark" : "light");
   }, [theme, setTheme]);
 
-  return { preset, setPreset, theme, setTheme, toggleTheme };
+  function syncPreferences() {
+    syncPreset();
+    syncTheme();
+  }
+
+  return { preset, setPreset, theme, setTheme, toggleTheme, syncPreferences };
 }

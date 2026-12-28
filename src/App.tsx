@@ -8,14 +8,14 @@ import { useTimer } from "./hooks/useTimer";
 import { formatTime, MODES, MODE_NAMES } from "./session";
 
 export default function App() {
-  const { toggleTheme, theme } = usePreset();
+  const { toggleTheme, theme, syncPreferences } = usePreset();
   const primaryAction = useRef<HTMLButtonElement>(null);
   const timerDisplay = useRef<HTMLSpanElement>(null);
   const focusDuration = useRef<HTMLInputElement>(null);
   const {
     mode, rounds, running, paused, durations, switchMode, toggleTimer, setDuration, remaining, progress,
     nextMode, startNext, resetDurations, durationChanged, hasCustomDurations, week, storageError,
-    sessionForExport, snapshot, applyBackup, recovery, dismissRecovery,
+    sessionForExport, snapshot, syncSnapshot, applyBackup, recovery, dismissRecovery,
   } = useTimer();
   const time = formatTime(remaining);
   const finished = remaining === 0;
@@ -24,6 +24,11 @@ export default function App() {
     : running ? `${name}中` : paused ? `${name}已暂停` : name;
   const action = running ? "暂停" : paused ? "继续" : finished ? `开始${MODE_NAMES[nextMode]}` : "开始";
   const title = finished ? status : `${time} ${status}`;
+
+  function reviewLocalData() {
+    syncPreferences();
+    return syncSnapshot();
+  }
 
   function handleTimer(replay = false) {
     if (finished && !replay) startNext();
@@ -104,7 +109,7 @@ export default function App() {
           </Button>
         </div>
 
-        <FocusHistory days={week} rounds={rounds} storageError={storageError} />
+        <FocusHistory days={week} rounds={rounds} storageError={storageError} onOpen={reviewLocalData} />
 
         <div className="w-full compact:col-span-2 compact:mt-r3 flex flex-wrap items-center justify-between gap-1 pb-2 mb-4 border-b-[1.5px] border-[var(--color-border)]">
           <h2 className="type-h3">时长设置</h2>
@@ -152,7 +157,8 @@ export default function App() {
         </div>
         <LocalBackup
           rounds={rounds} week={week} sessionForExport={sessionForExport} snapshot={snapshot}
-          applyBackup={applyBackup} recovery={recovery} dismissRecovery={dismissRecovery}
+          reviewSnapshot={reviewLocalData} applyBackup={applyBackup}
+          recovery={recovery} dismissRecovery={dismissRecovery}
         />
       </main>
     </div>

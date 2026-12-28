@@ -5,9 +5,10 @@ interface Props {
   days: FocusDay[];
   rounds: number;
   storageError: boolean;
+  onOpen: () => void;
 }
 
-export function FocusHistory({ days, rounds, storageError }: Props) {
+export function FocusHistory({ days, rounds, storageError, onOpen }: Props) {
   const [open, setOpen] = useState(false);
   const today = days[0];
   const { rounds: count, minutes } = sumDays(days);
@@ -25,7 +26,10 @@ export function FocusHistory({ days, rounds, storageError }: Props) {
           type="button"
           aria-expanded={open}
           aria-controls="focus-history"
-          onClick={() => setOpen(!open)}
+          onClick={() => {
+            if (!open) onOpen();
+            setOpen(!open);
+          }}
           className="flex items-center gap-1 py-1 text-[var(--color-text)] hover:text-[var(--color-accent)]"
         >
           近 7 天
