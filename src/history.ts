@@ -83,6 +83,10 @@ export function previewHistory(week: FocusDay[], current: Totals, incoming: Tota
   const reduced = recorded(current)
     .map(before => ({ before, after: records.find(entry => entry.day === before.day) }))
     .filter(({ before, after }) => !after || after.rounds < before.rounds || after.minutes < before.minutes);
-  const outside = reduced.filter(({ before }) => !week.some(entry => entry.day === before.day));
-  return { today: next[0], ...sumDays(next), reducedDays: reduced.length - outside.length, outside };
+  const recentDates = new Set(week.map(entry => entry.day));
+  return {
+    today: next[0], ...sumDays(next),
+    recent: reduced.filter(({ before }) => recentDates.has(before.day)),
+    outside: reduced.filter(({ before }) => !recentDates.has(before.day)),
+  };
 }

@@ -48,6 +48,30 @@ function BackupDurations({ session }: { session: Session }) {
   );
 }
 
+function ReducedDays({ days, recent = false }: { days: ReturnType<typeof previewHistory>["recent"]; recent?: boolean }) {
+  if (!days.length) return null;
+  return (
+    <div>
+      <p className="font-medium">{recent
+        ? `恢复后，近 7 天中有 ${days.length} 天的专注轮数或时长将减少。`
+        : "近 7 天以外，以下日期的记录会减少或缺失。"}</p>
+      <ul className="grid gap-1">
+        {days.map(({ before, after }) => {
+          const [, month, date] = before.day.split("-");
+          return (
+            <li key={before.day}>
+              {recent ? `${month}月${date}日` : before.day} 原有 {before.rounds} 轮 · {before.minutes} 分钟，
+              <span className="inline-block narrow:text-balance">
+                {after ? `恢复后 ${after.rounds} 轮 · ${after.minutes} 分钟` : "备份没有这天的明细"}。
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
 function backupControlDuringEdit(target: EventTarget) {
   if (document.activeElement?.matches("input[type=number]") && target instanceof Element) {
     return target.closest<HTMLElement>("button, summary");
@@ -71,6 +95,7 @@ export function LocalBackup({
   const input = useRef<HTMLTextAreaElement>(null);
   const output = useRef<HTMLTextAreaElement>(null);
   const chooseButton = useRef<HTMLButtonElement>(null);
+  const comparison = useRef<HTMLDivElement>(null);
   const feedback = useRef<HTMLDivElement>(null);
   const undoButton = useFocusFallback(chooseButton);
   const selection = useRef(0);
@@ -201,6 +226,16 @@ export function LocalBackup({
   }
 
   const incoming = preview?.backup.session;
+  // A file dialog can return to a button at the very bottom of the viewport.
+  // Reveal the comparison once and keep that keyboard focus in view.
+  useLayoutEffect(() => {
+    const content = comparison.current;
+    if (!incoming || !content || leftBackupPanel(content)) return;
+    const { top } = content.getBoundingClientRect();
+    const { bottom } = (feedback.current ?? content).getBoundingClientRect();
+    if (top < 0 || bottom > window.innerHeight) chooseButton.current?.scrollIntoView({ block: "start" });
+  }, [incoming]);
+
   const pageOnly = saveStatus === "temporary";
   const offerTemporary = saveStatus !== "saved" || preview?.blocked;
   const stats = incoming && previewHistory(week, totals, incoming.timer);
@@ -263,7 +298,7 @@ export function LocalBackup({
       </p>
       <div className="flex flex-wrap gap-2 mt-3">
         <Button ref={exportButton} variant="ghost" onClick={() => download(createBackup(sessionForExport()))}>导出备份</Button>
-        <Button ref={chooseButton} variant="ghost" onClick={() => picker.current?.click()}>选择备份</Button>
+        <Button ref={chooseButton} className="scroll-my-2" variant="ghost" onClick={() => picker.current?.click()}>选择备份</Button>
         {!preview && (
           <button ref={pasteButton} type="button" className="underline cursor-pointer" aria-expanded={transfer?.kind === "paste"}
             onClick={() => {
@@ -317,7 +352,7 @@ export function LocalBackup({
       )}
       <div aria-live="polite">
         {preview && incoming && stats && (
-          <div className="mt-3 grid gap-2">
+          <div ref={comparison} className="mt-3 grid gap-2">
             <p>{new Date(preview.backup.createdAt).toLocaleString("zh-CN")} · 累计 {incoming.timer.rounds} 轮</p>
             <p>
               <span className="inline-block narrow:text-balance">今天 {stats.today.rounds} 轮 · {stats.today.minutes} 分钟，</span>
@@ -329,22 +364,8 @@ export function LocalBackup({
               {" · "}{formatTime(Math.ceil(incoming.timer.remainingMs / 1000))}
               {changedDuration(incoming) && ` · 本轮 ${incoming.timer.durationMs / 60_000} 分钟`}
             </p>
-            {stats.reducedDays > 0 && (
-              <p className="font-medium">恢复后，近 7 天中有 {stats.reducedDays} 天的专注轮数或时长将减少。</p>
-            )}
-            {stats.outside.length > 0 && (
-              <div>
-                <p className="font-medium">近 7 天以外，以下日期的记录会减少或缺失。</p>
-                <ul className="grid gap-1">
-                  {stats.outside.map(({ before, after }) => (
-                    <li key={before.day}>
-                      {before.day} 原有 {before.rounds} 轮 · {before.minutes} 分钟，
-                      {after ? `恢复后 ${after.rounds} 轮 · ${after.minutes} 分钟` : "备份没有这天的明细"}。
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
+            <ReducedDays days={stats.recent} recent />
+            <ReducedDays days={stats.outside} />
             <p>
               {pageOnly ? "恢复将替换本页" : "「确认恢复」将替换本机"}的计时、时长和统计（当前累计 {totals.rounds} 轮
               {incoming.timer.rounds < totals.rounds && `，恢复后少 ${totals.rounds - incoming.timer.rounds} 轮`}）。
