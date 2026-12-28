@@ -597,6 +597,102 @@ class TimerTest(BrowserTest):
         self.assertEqual(notices, ["专注已完成。可以开始短休。"])
         self.check_today(1, 1)
 
+    def hold_notice_database(self):
+        # A queued upgrade can hold later opens without sending them a blocked event.
+        self.page.evaluate("""() => new Promise((resolve, reject) => {
+            const name = 'pomodoro:announced';
+            const first = indexedDB.open(name, 1);
+            first.onupgradeneeded = () => first.result.createObjectStore('runs');
+            first.onerror = () => reject(first.error);
+            first.onsuccess = () => {
+                window.releaseNotice = () => first.result.close();
+                const upgrade = indexedDB.open(name, 2);
+                upgrade.onblocked = () => resolve();
+                upgrade.onupgradeneeded = () => upgrade.transaction.abort();
+                upgrade.onerror = () => { window.released = true; };
+            };
+        })""")
+
+    def test_waiting_database_does_not_delay_an_offscreen_notice_or_replay_after_release(self):
+        self.hold_notice_database()
+        self.page.set_viewport_size({"width": 375, "height": 667})
+        self.watch_completion(self.page)
+        self.page.evaluate("attend(true, true)")
+        self.click("开始")
+        self.page.locator("summary").click()
+        self.click("粘贴备份")
+        field = self.page.get_by_role("textbox", name="粘贴备份内容")
+        field.fill("draft")
+        field.evaluate("el => el.scrollIntoView({block: 'center'})")
+        expect(self.page.get_by_role("status")).not_to_be_in_viewport()
+        self.clock.fast_forward(60_000)
+        # Wait for the completion render to register its fallback before
+        # advancing the browser's simulated timers.
+        expect(self.page.get_by_role("status")).to_have_text("专注已完成")
+        self.clock.run_for(2_000)
+        self.check_today(1, 1)
+        expect(self.page.get_by_role("button", name="专注已完成，回到计时")).to_be_in_viewport(ratio=1)
+        expect(field).to_be_focused()
+        expect(field).to_have_value("draft")
+        self.assertEqual(self.page.evaluate("notices"), ["专注已完成。可以开始短休。"])
+        self.page.evaluate("releaseNotice()")
+        self.page.wait_for_function("window.released")
+        self.page.evaluate("attend(false, false); attend(true, true)")
+        self.clock.run_for(2_000)
+        self.assertEqual(len(self.page.evaluate("notices")), 1)
+        self.page.reload()
+        expect(self.page.locator('[aria-live=polite]').filter(has_text="专注已完成")).to_have_count(0)
+
+    def test_delayed_notice_rechecks_the_foreground_and_the_current_round(self):
+        self.hold_notice_database()
+        self.watch_completion(self.page)
+        self.page.evaluate("attend(true, true)")
+        self.click("开始")
+        self.clock.fast_forward(60_000)
+        expect(self.page.get_by_role("status")).to_have_text("专注已完成")
+        self.page.evaluate("attend(false, false)")
+        self.clock.run_for(2_000)
+        self.assertEqual(self.page.evaluate("notices"), [])
+        self.page.evaluate("attend(true, true)")
+        self.click("开始短休")
+        self.clock.run_for(2_000)
+        self.page.evaluate("releaseNotice()")
+        self.page.wait_for_function("window.released")
+        self.assertEqual(self.page.evaluate("notices"), [])
+        self.check("04:58", 1)
+
+    def test_one_of_three_windows_can_leave_while_reminders_are_waiting(self):
+        self.hold_notice_database()
+        self.click("开始")
+        pages = [self.page]
+        for _ in range(2):
+            other = self.page.context.new_page()
+            other.goto(BASE)
+            pages.append(other)
+        for page in pages:
+            expect(page.get_by_role("status")).to_have_text("专注中")
+            self.watch_completion(page)
+            page.evaluate("attend(true, true)")
+        self.clock.fast_forward(60_000)
+        for page in pages:
+            expect(page.get_by_role("status")).to_have_text("专注已完成")
+        pages[1].evaluate("attend(false, false)")
+        self.clock.run_for(1_900)
+        self.page.wait_for_function("localStorage.getItem('pomodoro:announced') !== null", polling=20)
+
+        def notices():
+            return [text for page in pages for text in page.evaluate("notices")]
+
+        self.assertEqual(pages[1].evaluate("notices"), [])
+        self.assertEqual(notices(), ["专注已完成。可以开始短休。"])
+        self.page.evaluate("releaseNotice()")
+        self.page.wait_for_function("window.released")
+        for page in pages:
+            page.evaluate("attend(true, true)")
+        self.clock.run_for(2_000)
+        self.assertEqual(len(notices()), 1)
+        self.check_today(1, 1)
+
     def test_notice_does_not_repeat_after_storage_recovers(self):
         self.watch_completion(self.page)
         self.page.evaluate("attend(true, true)")
