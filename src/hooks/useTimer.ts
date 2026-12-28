@@ -84,12 +84,15 @@ function reconcileRound(previous: string | null, pending: string | null, latest:
 // Wall time includes sleep. While this document is alive, the monotonic clock
 // also tells us if the wall clock moved backwards since this round started.
 function trackDeadline(
-  { deadline, runId, mode, durationMs, rounds }: Pick<Timer, "deadline" | "runId" | "mode" | "durationMs" | "rounds">,
+  { deadline, runId, completedRun, mode, durationMs, rounds }: Pick<Timer,
+    "deadline" | "runId" | "completedRun" | "mode" | "durationMs" | "rounds">,
   original: number | null,
 ) {
+  // Repeating a break leaves the focus total, duration and display unchanged.
+  // A delayed action still belongs to the completion the user actually saw.
   const sameRound = (timer: Timer) =>
     timer.mode === mode && timer.durationMs === durationMs && timer.rounds === rounds &&
-    (deadline === null || timer.runId === runId) &&
+    (deadline === null ? timer.completedRun === completedRun : timer.runId === runId) &&
     (timer.deadline === deadline ||
       (original !== null && timer.deadline !== null && timer.recoveredFrom === original));
   let origin = Date.now() - Math.round(performance.now());
@@ -129,9 +132,10 @@ export function useTimer() {
   const reschedule = useRef<((now: number, target: number | null) => void) | null>(null);
   const { mode, deadline, runId, remainingMs, durationMs, rounds, daily, history } = timer;
   const original = originalDeadline(timer);
+  const completedRun = remainingMs === 0 ? timer.completedRun : undefined;
   const readClock = useMemo(
-    () => trackDeadline({ deadline, runId, mode, durationMs, rounds }, original),
-    [deadline, original, runId, mode, durationMs, rounds],
+    () => trackDeadline({ deadline, runId, completedRun, mode, durationMs, rounds }, original),
+    [deadline, original, runId, completedRun, mode, durationMs, rounds],
   );
   const totals = useMemo(() => ({ rounds, daily, history }), [rounds, daily, history]);
   const week = useMemo(() => recentDays(today, totals), [today, totals]);
@@ -434,7 +438,6 @@ export function useTimer() {
 
   // Track the completed round so that editing next-round settings keeps
   // the original reminder and its wait time.
-  const completedRun = remainingMs === 0 ? timer.completedRun : undefined;
   const isCurrent = useCallback(() => {
     const raw = readStorage(KEY);
     if (raw === undefined) return true;
@@ -452,7 +455,7 @@ export function useTimer() {
     },
     nextMode, startNext, discarded, undoDiscard, durationChanged: durations[mode] * 60_000 !== durationMs,
     hasCustomDurations: MODES.some((m) => durations[m] !== DEFAULTS[m]),
-    deadline, runId: running ? runId : undefined, pausedMs: paused ? remainingMs : null,
+    deadline, runId: running ? runId : completedRun, pausedMs: paused ? remainingMs : null,
     remaining: Math.ceil(remainingMs / 1000),
     progress: 1 - remainingMs / durationMs,
   };

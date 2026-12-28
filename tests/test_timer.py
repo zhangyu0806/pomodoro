@@ -1958,6 +1958,56 @@ class TimerTest(BrowserTest):
         self.clock.fast_forward(57_500)
         self.check_today(1, 1)
 
+    def test_old_press_cannot_start_focus_after_missing_a_whole_break(self):
+        self.check_repeated_break("开始专注", deliver_last=False)
+
+    def test_receiving_only_the_new_completion_invalidates_held_replay(self):
+        self.check_repeated_break("重来", deliver_last=True)
+
+    def check_repeated_break(self, label, deliver_last):
+        self.page.get_by_role("slider", name="短休时长").press("Home")
+        self.click("短休")
+        self.click("开始")
+        self.clock.fast_forward(60_000)
+        self.page.add_init_script("""{
+            window.waiting = true;
+            for (const name of ['storage', 'focus', 'visibilitychange', 'pageshow']) {
+                window.addEventListener(name, e => { if (window.waiting) e.stopImmediatePropagation(); }, true);
+            }
+        }""")
+        self.page.reload()
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        saved = "JSON.parse(localStorage['pomodoro:v1'])"
+        first = self.page.evaluate(saved)
+        button = self.page.get_by_role("button", name=label, exact=True)
+        if deliver_last:
+            button.hover()
+            self.page.mouse.down()
+        else:
+            button.focus()
+            self.page.keyboard.down("Space")
+        other.get_by_role("button", name="重来").click()
+        expect(other.get_by_role("status")).to_have_text("短休中")
+        self.clock.fast_forward(60_000)
+        expect(other.get_by_role("status")).to_have_text("短休已结束")
+        latest = other.evaluate(saved)
+        self.assertEqual(first["timer"], latest["timer"])
+        self.assertNotEqual(first["completedRun"], latest["completedRun"])
+        if deliver_last:
+            self.page.evaluate("""() => {
+                window.waiting = false;
+                window.dispatchEvent(new StorageEvent("storage", {key: "pomodoro:v1"}));
+            }""")
+            self.page.mouse.up()
+        else:
+            self.page.keyboard.up("Space")
+        self.assertEqual(self.page.evaluate(saved), latest)
+        expect(self.page.get_by_role("status")).to_have_text("短休已结束")
+        button.click()
+        self.check("01:00", 0)
+        expect(self.page.get_by_role("status")).to_have_text("短休中" if deliver_last else "专注中")
+
     def test_held_start_only_accepts_the_duration_selected_at_press(self):
         other = self.page.context.new_page()
         other.goto(BASE)
