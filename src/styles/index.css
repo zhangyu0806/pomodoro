@@ -22,17 +22,27 @@ button[aria-pressed]:focus-visible {
   outline-color: currentColor;
 }
 
-@media (prefers-contrast: more) {
-  [data-preset="warm"] button {
-    --color-accent: var(--color-accent-press);
-    --color-cta: var(--color-accent-press);
-    --color-cta-hover: var(--color-accent-press);
+@custom-variant more-contrast {
+  @media (prefers-contrast: more) {
+    &:not([data-contrast-override="normal"]) { @slot; }
   }
+  &[data-contrast-override="more"] { @slot; }
 }
 
-@media (forced-colors: active), (prefers-contrast: more) {
+:root {
+  @variant more-contrast {
+    &[data-preset="warm"] button {
+      --color-accent: var(--color-accent-press);
+      --color-cta: var(--color-accent-press);
+      --color-cta-hover: var(--color-accent-press);
+    }
+    --mode-mark: underline;
+  }
+  @media (forced-colors: active) {
+    --mode-mark: underline;
+  }
   button[aria-pressed="true"] {
-    text-decoration: underline;
+    text-decoration: var(--mode-mark, none);
     text-underline-offset: 0.2em;
   }
 }

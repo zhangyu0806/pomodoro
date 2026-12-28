@@ -60,6 +60,29 @@ export function usePreset() {
     root.setAttribute("data-theme", theme);
   }, [preset, theme]);
 
+  useEffect(() => {
+    // A window returning from system settings can miss a media change. Only
+    // override the native media rule while a fresh query and the old one differ.
+    const query = "(prefers-contrast: more)";
+    const media = window.matchMedia?.(query);
+    if (!media?.addEventListener) return;
+    const root = document.documentElement;
+    function recheck() {
+      const more = window.matchMedia(query).matches;
+      if (more === media.matches) root.removeAttribute("data-contrast-override");
+      else root.dataset.contrastOverride = more ? "more" : "normal";
+    }
+    media.addEventListener("change", recheck);
+    window.addEventListener("focus", recheck, true);
+    document.addEventListener("visibilitychange", recheck);
+    return () => {
+      media.removeEventListener("change", recheck);
+      window.removeEventListener("focus", recheck, true);
+      document.removeEventListener("visibilitychange", recheck);
+      root.removeAttribute("data-contrast-override");
+    };
+  }, []);
+
   const toggleTheme = useCallback(() => {
     setTheme(theme === "light" ? "dark" : "light");
   }, [theme, setTheme]);

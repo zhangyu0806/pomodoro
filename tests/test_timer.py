@@ -719,6 +719,43 @@ class TimerTest(BrowserTest):
         self.assertEqual(modes.evaluate_all(marks), ["none"] * 3)
         self.check("15:00", 0)
 
+    def test_contrast_can_change_on_refocus_without_reloading_the_timer(self):
+        self.click("开始")
+        self.clock.fast_forward(7_250)
+        saved = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
+        selected = self.page.locator('button[aria-pressed="true"]')
+        normal = selected.evaluate("el => getComputedStyle(el).backgroundColor")
+        self.page.emulate_media(contrast="more")
+        self.page.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(selected).to_have_css("text-decoration-line", "underline")
+        expect(selected).not_to_have_css("background-color", normal)
+        self.page.emulate_media(contrast="no-preference")
+        self.page.keyboard.press("Tab")
+        expect(selected).to_have_css("text-decoration-line", "none")
+        expect(selected).to_have_css("background-color", normal)
+        self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+        self.check("00:53", 0)
+
+        # A window which started with higher contrast may miss the opposite change.
+        self.page.emulate_media(contrast="more")
+        self.page.reload()
+        expect(selected).to_have_css("text-decoration-line", "underline")
+        self.page.emulate_media(contrast="no-preference")
+        self.page.keyboard.press("Tab")
+        expect(selected).to_have_css("text-decoration-line", "none")
+        expect(selected).to_have_css("background-color", normal)
+        self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+        self.check("00:53", 0)
+
+    def test_contrast_uses_native_styles_without_a_media_listener(self):
+        self.page.add_init_script("window.matchMedia = undefined")
+        self.page.emulate_media(contrast="more")
+        self.page.reload()
+        expect(self.page.locator('button[aria-pressed="true"]')).to_have_css("text-decoration-line", "underline")
+        self.click("开始")
+        self.clock.fast_forward(60_000)
+        self.check_today(1, 1)
+
     def test_keyboard_focus_stays_on_the_action_without_stealing_slider_focus(self):
         def button(name):
             return self.page.get_by_role("button", name=name, exact=True)
