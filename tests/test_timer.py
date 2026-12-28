@@ -2284,7 +2284,7 @@ class TimerTest(BrowserTest):
         }""")
         self.page.reload()
 
-    def delay_unsaved_pause(self):
+    def delay_unsaved_edit(self):
         self.prepare_delayed_events()
         self.click("开始")
         other = self.page.context.new_page()
@@ -2294,6 +2294,10 @@ class TimerTest(BrowserTest):
         self.clock.fast_forward(12_789)
         self.page.evaluate("window.delayed = true")
         self.block_timer_writes()
+        return other, original
+
+    def delay_unsaved_pause(self):
+        other, original = self.delay_unsaved_edit()
         self.click("暂停")
         self.check("00:48", 0)
         expect(self.page.get_by_role("note")).to_be_visible()
@@ -2318,6 +2322,67 @@ class TimerTest(BrowserTest):
         }""")
         expect(self.page.get_by_role("slider", name="短休时长")).to_have_value("6")
         expect(self.page.get_by_role("note")).to_have_count(0)
+
+    def test_running_setting_edits_merge_after_clock_correction_without_changing_progress(self):
+        other, original = self.delay_unsaved_edit()
+        self.page.get_by_role("slider", name="短休时长").press("ArrowRight")
+        expect(self.page.get_by_role("note")).to_be_visible()
+        other.get_by_role("slider", name="长休时长").press("ArrowRight")
+        self.rewind_clock()
+        other.evaluate("dispatchEvent(new Event('focus'))")
+        saved = "JSON.parse(localStorage.getItem('pomodoro:v1'))"
+        self.assertEqual(other.evaluate(saved)["timer"]["deadline"], original - 30_000)
+        self.page.evaluate("window.delayed = false; restoreWrites()")
+        expect(self.page.get_by_role("note")).to_have_count(0)
+        expect(self.page.locator("summary")).not_to_contain_text("有未保存的进度")
+        expect(other.get_by_role("slider", name="短休时长")).to_have_value("6")
+        shared = other.evaluate(saved)
+        self.assertEqual(shared["durations"], {"focus": 1, "short": 6, "long": 16})
+        self.assertEqual(shared["timer"]["deadline"], original - 30_000)
+        self.assertEqual(shared["timer"]["recoveredFrom"], original)
+        self.check("00:48", 0)
+        self.clock.fast_forward(47_210)
+        self.check("00:01", 0)
+        self.clock.fast_forward(1)
+        self.check("00:00", 1)
+        self.click("开始短休")
+        self.check("06:00", 1)
+
+    def test_running_conflict_keeps_shared_choice_and_exports_exact_local_progress(self):
+        other, _ = self.delay_unsaved_edit()
+        for mode in ("短休", "长休"):
+            self.page.get_by_role("slider", name=mode + "时长").press("ArrowRight")
+        field = other.get_by_role("spinbutton", name="短休分钟数")
+        field.fill("7")
+        field.press("Enter")
+        self.page.evaluate("window.delayed = false; restoreWrites()")
+        expect(other.get_by_role("slider", name="长休时长")).to_have_value("16")
+        self.page.locator("summary").click()
+        local = self.exported_session("导出未保存进度")
+        shared = self.exported_session("导出备份")
+        self.assertEqual(local["durations"], {"focus": 1, "short": 6, "long": 16})
+        self.assertEqual(shared["durations"], {"focus": 1, "short": 7, "long": 16})
+        self.assertEqual(local["timer"], shared["timer"])
+        self.assertEqual(local["timer"]["remainingMs"], 47_211)
+        expect(self.page.get_by_role("status")).to_have_text("专注中")
+        self.clock.fast_forward(47_211)
+        self.check("00:00", 1)
+
+    def test_setting_edit_cannot_follow_a_restarted_round_with_the_same_deadline(self):
+        other, original = self.delay_unsaved_edit()
+        self.page.get_by_role("slider", name="短休时长").press("ArrowRight")
+        other.get_by_role("button", name="重置", exact=True).click()
+        self.rewind_clock(12.789)
+        other.get_by_role("button", name="开始", exact=True).click()
+        saved = "JSON.parse(localStorage.getItem('pomodoro:v1'))"
+        replacement = other.evaluate(saved)
+        self.assertEqual(replacement["timer"]["deadline"], original)
+        self.page.evaluate("window.delayed = false; restoreWrites()")
+        self.assertEqual(self.page.evaluate(saved), replacement)
+        expect(self.page.get_by_role("slider", name="短休时长")).to_have_value("5")
+        self.page.locator("summary").click()
+        self.assertEqual(self.exported_session("导出未保存进度")["durations"]["short"], 6)
+        self.check("01:00", 0)
 
     def test_unsaved_pause_survives_same_round_clock_correction(self):
         other = self.correct_clock_while_pause_is_unsaved()

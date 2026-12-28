@@ -1,6 +1,6 @@
 """Exercise the standalone artifact with no website, server or browser profile."""
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -92,7 +92,8 @@ class StandaloneTest(unittest.TestCase):
                 first.clock.run_for(12_000)
                 self.assertEqual(other.evaluate("reads"), 0)
 
-    def test_visible_file_reconciles_a_pending_pause_only_when_the_save_changes(self):
+    @contextmanager
+    def file_with_pending_writes(self):
         with TemporaryDirectory(prefix="pomo-") as directory, sync_playwright() as playwright:
             root = Path(directory)
             target = root / "番茄钟.html"
@@ -119,24 +120,45 @@ class StandaloneTest(unittest.TestCase):
                         return write.call(this, key, value);
                     }
                 }""")
-                page.get_by_role("button", name="暂停").click()
-                short = page.get_by_role("slider", name="短休时长")
-                short.press("ArrowRight")
-                remote = other.get_by_role("spinbutton", name="短休分钟数")
-                remote.fill("7")
-                remote.press("Enter")
-                page.clock.run_for(4_200)
-                expect(short).to_have_value("7")
-                expect(page.locator("summary")).to_contain_text("有未保存的进度")
-                count = page.evaluate("attempts")
-                page.clock.run_for(12_000)
-                self.assertEqual(page.evaluate("attempts"), count)
-                page.evaluate("allowSave(); dispatchEvent(new Event('pageshow'))")
-                page.clock.run_for(4_200)
-                expect(other.get_by_role("status")).to_have_text("专注已暂停")
-                shared = other.evaluate("JSON.parse(localStorage.getItem('pomodoro:v1'))")
-                self.assertEqual(shared["durations"]["short"], 7)
-                self.assertEqual(shared["timer"]["remainingMs"], 1_487_211)
+                yield page, other
+
+    def test_visible_file_reconciles_a_pending_pause_only_when_the_save_changes(self):
+        with self.file_with_pending_writes() as (page, other):
+            page.get_by_role("button", name="暂停").click()
+            short = page.get_by_role("slider", name="短休时长")
+            short.press("ArrowRight")
+            remote = other.get_by_role("spinbutton", name="短休分钟数")
+            remote.fill("7")
+            remote.press("Enter")
+            page.clock.run_for(4_200)
+            expect(short).to_have_value("7")
+            expect(page.locator("summary")).to_contain_text("有未保存的进度")
+            count = page.evaluate("attempts")
+            page.clock.run_for(12_000)
+            self.assertEqual(page.evaluate("attempts"), count)
+            page.evaluate("allowSave(); dispatchEvent(new Event('pageshow'))")
+            page.clock.run_for(4_200)
+            expect(other.get_by_role("status")).to_have_text("专注已暂停")
+            shared = other.evaluate("JSON.parse(localStorage.getItem('pomodoro:v1'))")
+            self.assertEqual(shared["durations"]["short"], 7)
+            self.assertEqual(shared["timer"]["remainingMs"], 1_487_211)
+
+    def test_visible_file_merges_running_edits_without_repeated_write_attempts(self):
+        with self.file_with_pending_writes() as (page, other):
+            short = page.get_by_role("slider", name="短休时长")
+            short.press("ArrowRight")
+            other.get_by_role("slider", name="长休时长").press("ArrowRight")
+            page.clock.run_for(4_200)
+            expect(short).to_have_value("6")
+            expect(page.get_by_role("slider", name="长休时长")).to_have_value("16")
+            count = page.evaluate("attempts")
+            page.clock.run_for(12_000)
+            self.assertEqual(page.evaluate("attempts"), count)
+            page.evaluate("allowSave(); dispatchEvent(new Event('pageshow'))")
+            page.clock.run_for(4_200)
+            expect(other.get_by_role("slider", name="短休时长")).to_have_value("6")
+            expect(other.get_by_role("timer")).to_have_text("24:27")
+            expect(page.locator("summary")).not_to_contain_text("有未保存的进度")
 
     def test_disk_entry_offers_portable_timer_when_site_assets_cannot_load(self):
         with TemporaryDirectory(prefix="pomo-") as directory, sync_playwright() as playwright:

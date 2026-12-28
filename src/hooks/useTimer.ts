@@ -37,10 +37,11 @@ function savedSession({ durations, timer }: Session) {
 
 const EMPTY_SESSION = savedSession(readSession(null));
 
-function keepPendingPause(previous: string | null, pending: string | null, latest: Session, runId?: string) {
+function reconcileRound(previous: string | null, pending: string | null, latest: Session, now: number, runId?: string) {
   if (!previous || !pending || latest.timer.deadline === null) return null;
   const local: Session = JSON.parse(pending); // Only snapshots produced by savedSession.
-  if (!isPaused(local.timer)) return null;
+  const prior = local.timer;
+  const pause = isPaused(prior);
 
   // Compare with the actual save, before today's clock or checkpoint can
   // reinterpret its deadline. Only a proven correction may change that time.
@@ -49,6 +50,10 @@ function keepPendingPause(previous: string | null, pending: string | null, lates
   const before = base.timer;
   if (!before?.deadline || before.runId !== runId ||
       !MODES.every((mode) => validMinutes(base.durations?.[mode]))) return null;
+  // Auto-merge next-round settings only for a known, still shared run.
+  // A new start may have exactly the same mode, duration and deadline.
+  if (!pause && (!runId || prior.runId !== runId || originalDeadline(prior) !== originalDeadline(before) ||
+      !MODES.some(mode => local.durations[mode] !== base.durations[mode]))) return null;
   const corrected = latest.timer.recoveredFrom === originalDeadline(before) && latest.timer.deadline < before.deadline;
   const comparable = { ...latest.timer, observedAt: before.observedAt };
   if (corrected) {
@@ -57,15 +62,14 @@ function keepPendingPause(previous: string | null, pending: string | null, lates
   }
   if (savedSession({ durations: base.durations, timer: comparable }) !== previous) return null;
   // Import and undo can construct the same timer in different property orders.
-  // An unsaved pause may change the remainder, never the mode, length or totals.
-  const prior = local.timer;
+  // A local edit may change the remainder, never the mode, length or totals.
   const current = latest.timer;
   if (prior.mode !== current.mode || prior.durationMs !== current.durationMs || prior.rounds !== current.rounds ||
       JSON.stringify(prior.daily) !== JSON.stringify(current.daily) ||
       JSON.stringify(prior.history) !== JSON.stringify(current.history)) return null;
-  const paused = {
+  const timer = pause ? {
     ...current, remainingMs: prior.remainingMs, deadline: null, observedAt: undefined, recoveredFrom: undefined, paused: true,
-  };
+  } : advance(current, now);
   const durations = { ...latest.durations };
   let conflict = false;
   for (const mode of MODES) {
@@ -74,7 +78,7 @@ function keepPendingPause(previous: string | null, pending: string | null, lates
     if (durations[mode] === before) durations[mode] = edited;
     else if (edited !== before && edited !== durations[mode]) conflict = true;
   }
-  return { session: { durations, timer: paused }, displaced: conflict ? local : null };
+  return { session: { durations, timer }, displaced: conflict ? { durations: local.durations, timer } : null };
 }
 
 // Wall time includes sleep. While this document is alive, the monotonic clock
@@ -158,8 +162,8 @@ export function useTimer() {
       // older than the deadline without any other tab having credited it.
       const latest = readSession(raw, readStorage(CHECKPOINT), clock.correct);
       const edit = pending.current;
-      const pause = keepPendingPause(stored.current, edit?.value ?? null, latest, runId);
-      received = pause?.session ?? settle(latest);
+      const merged = reconcileRound(stored.current, edit?.value ?? null, latest, clock.now, runId);
+      received = merged?.session ?? settle(latest);
       // Sync the browser's save, but keep a displaced local edit available
       // for manual export in this tab. Never resurrect cleared storage.
       if (!raw) {
@@ -167,16 +171,16 @@ export function useTimer() {
       } else if (!edit?.hasRecovery) {
         // A retry can merge several remote edits. Never replace the original
         // unsaved settings with an intermediate merge or a later reset.
-        if (pause?.displaced) {
-          setRecovery(createBackup(pause.displaced, clock.now));
-        } else if (!pause && unsaved.current && unsaved.current !== savedSession(received)) {
+        if (merged?.displaced) {
+          setRecovery(createBackup(merged.displaced, clock.now));
+        } else if (!merged && unsaved.current && unsaved.current !== savedSession(received)) {
           const local: Session = JSON.parse(unsaved.current);
           setRecovery(createBackup({ ...local, timer: clock.update(local.timer) }, clock.now));
         }
       }
       stored.current = raw;
-      pending.current = pause && {
-        value: savedSession(pause.session), hasRecovery: edit?.hasRecovery || !!pause.displaced,
+      pending.current = merged && {
+        value: savedSession(merged.session), hasRecovery: edit?.hasRecovery || !!merged.displaced,
       };
       setSession(received);
     }
@@ -201,12 +205,16 @@ export function useTimer() {
   }, [snapshot, sync, pageOnly]);
 
   const checkFileSession = useCallback(() => {
-    // A missed storage event can carry settings for a pending pause. Only
-    // retry on a changed, previously known save, never on every interval.
-    if (pageOnly || (pending.current && (!paused || stored.current === null))) return;
+    // Retry a pause or settings for a known run only when the shared save
+    // actually changed. Never retry failed writes on every interval.
+    if (pageOnly) return;
+    if (pending.current) {
+      const previous = stored.current;
+      if (!previous || (!paused && (!runId || rawSession(previous)?.timer?.runId !== runId))) return;
+    }
     const raw = readStorage(KEY);
     if (raw !== undefined && raw !== stored.current) sync();
-  }, [sync, pageOnly, paused]);
+  }, [sync, pageOnly, paused, runId]);
 
   // A user action may arrive before the first timer callback after sleep.
   // Settle the original round before editing settings or exporting a copy.
