@@ -783,6 +783,37 @@ class TimerTest(BrowserTest):
             expect(self.page.get_by_role("button", name="开始", exact=True)).to_be_focused()
             self.check("01:00", 0)
 
+    def test_small_mode_and_action_labels_have_contrast_without_a_preference(self):
+        self.page.emulate_media(contrast="no-preference", forced_colors="none", reduced_motion="reduce")
+        self.page.mouse.move(0, 0)
+        contrast = """el => {
+            const ctx = document.createElement('canvas').getContext('2d');
+            const css = getComputedStyle(el);
+            const luminance = color => {
+                ctx.fillStyle = color;
+                ctx.fillRect(0, 0, 1, 1);
+                const pixel = ctx.getImageData(0, 0, 1, 1).data;
+                const [r, g, b] = Array.from(pixel, value => {
+                    const c = value / 255;
+                    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+                });
+                return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            };
+            // A transparent hover label uses its ancestor's background.
+            const layers = [];
+            for (let node = el; node; node = node.parentElement) {
+                layers.unshift(getComputedStyle(node).backgroundColor);
+            }
+            const bg = layers.map(luminance).pop();
+            const fg = luminance(css.color);
+            return (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05);
+        }"""
+        for label in ("专注", "开始", "重置"):
+            button = self.page.get_by_role("button", name=label, exact=True)
+            if label == "重置":
+                button.hover()
+            self.assertGreaterEqual(button.evaluate(contrast), 4.5, label)
+
     def test_mode_selection_survives_forced_colors_and_higher_contrast(self):
         modes = self.page.locator("button[aria-pressed]")
         marks = "els => els.map(el => getComputedStyle(el).textDecorationLine)"

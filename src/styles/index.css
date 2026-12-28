@@ -35,6 +35,11 @@ button[aria-pressed]:focus-visible {
 }
 
 :root {
+  /* Give small labels more contrast without changing the timer ring. */
+  &[data-preset="warm"][data-theme="light"] button {
+    --color-accent: color-mix(in oklch, var(--color-accent-hover) 70%, var(--color-accent-press));
+    --color-cta: var(--color-accent);
+  }
   @variant more-contrast {
     &[data-preset="warm"] button {
       --color-accent: var(--color-accent-press);
