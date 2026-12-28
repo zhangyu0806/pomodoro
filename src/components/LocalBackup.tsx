@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { createBackup, MAX_BACKUP_BYTES, readBackup, type Backup, type RestorePoint } from "../backup";
 import { downloadFile } from "../download";
 import { previewHistory, type FocusDay } from "../history";
-import { formatTime, MODE_NAMES, type Session } from "../session";
+import { formatTime, MODES, MODE_NAMES, type Session } from "../session";
 import { Button } from "./Button";
 import { OfflineStatus } from "./OfflineStatus";
 
@@ -99,6 +99,8 @@ export function LocalBackup({
 
   const incoming = preview?.backup.session;
   const stats = incoming && previewHistory(week, incoming.timer);
+  const changedMode = incoming && incoming.timer.durationMs !== incoming.durations[incoming.timer.mode] * 60_000
+    ? incoming.timer.mode : null;
   const displaced = recovery?.session.timer;
   return (
     <details
@@ -203,11 +205,24 @@ export function LocalBackup({
         {preview && incoming && stats && (
           <div className="mt-3 grid gap-2">
             <p>{new Date(preview.backup.createdAt).toLocaleString("zh-CN")} · 累计 {incoming.timer.rounds} 轮</p>
-            <p>今天 {stats.today.rounds} 轮 · {stats.today.minutes} 分钟，近 7 天 {stats.rounds} 轮 · {stats.minutes} 分钟</p>
-            <p>专注 {incoming.durations.focus} 分钟 · 短休 {incoming.durations.short} 分钟 · 长休 {incoming.durations.long} 分钟</p>
+            <p>
+              <span className="inline-block">今天 {stats.today.rounds} 轮 · {stats.today.minutes} 分钟，</span>
+              <span className="inline-block">近 7 天 {stats.rounds} 轮 · {stats.minutes} 分钟</span>
+            </p>
+            <p className="flex flex-wrap gap-x-1 max-[22rem]:justify-between">
+              {MODES.map((mode, index) => (
+                <Fragment key={mode}>
+                  {index > 0 && <span className="max-[22rem]:hidden"> · </span>}
+                  <span className="inline-block">
+                    {mode === changedMode && "下轮"}{MODE_NAMES[mode]} {incoming.durations[mode]} 分钟
+                  </span>
+                </Fragment>
+              ))}
+            </p>
             <p>
               {MODE_NAMES[incoming.timer.mode]}{incoming.timer.paused ? "已暂停" : incoming.timer.remainingMs ? "待开始" : "已结束"}
               {" · "}{formatTime(Math.ceil(incoming.timer.remainingMs / 1000))}
+              {changedMode && ` · 本轮 ${incoming.timer.durationMs / 60_000} 分钟`}
             </p>
             {stats.reducedDays > 0 && (
               <p className="font-medium">恢复后，近 7 天中有 {stats.reducedDays} 天的专注轮数或时长将减少。</p>
