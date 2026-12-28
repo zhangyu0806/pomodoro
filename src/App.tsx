@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, type HTMLAttributes } from "react";
 import { Button } from "./components/Button";
+import { CompletionReturn } from "./components/CompletionReturn";
 import { FocusHistory } from "./components/FocusHistory";
 import { LocalBackup } from "./components/LocalBackup";
 import { MinuteInput } from "./components/MinuteInput";
@@ -12,6 +13,7 @@ export default function App() {
   const { toggleTheme, theme, syncPreferences } = usePreset();
   const primaryAction = useRef<HTMLButtonElement>(null);
   const timerDisplay = useRef<HTMLSpanElement>(null);
+  const statusLabel = useRef<HTMLSpanElement>(null);
   const focusDuration = useRef<HTMLInputElement>(null);
   const replayButton = useFocusFallback(primaryAction);
   const defaultsButton = useFocusFallback(focusDuration);
@@ -143,7 +145,7 @@ export default function App() {
             <span ref={timerDisplay} role="timer" aria-label={`${name}剩余时间`} aria-live="off" className="type-display tabular-nums">
               {time}
             </span>
-            <span role="status" aria-live={finished ? "off" : "polite"} aria-atomic="true" className="type-label text-[var(--color-text-muted)] mt-1">
+            <span ref={statusLabel} role="status" aria-live={finished ? "off" : "polite"} aria-atomic="true" className="type-label text-[var(--color-text-muted)] mt-1">
               {status}
             </span>
             <span aria-live="polite" aria-atomic="true" className="sr-only">
@@ -227,6 +229,7 @@ export default function App() {
           recovery={recovery} dismissRecovery={dismissRecovery}
         />
       </main>
+      {finished && announce && <CompletionReturn status={status} label={statusLabel} action={primaryAction} />}
     </div>
   );
 }
