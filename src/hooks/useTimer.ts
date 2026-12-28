@@ -72,6 +72,7 @@ export function useTimer() {
   const [storageError, setStorageError] = useState(false);
   const [{ durations, timer }, setSession] = useState(() => loadSession(initial));
   const [today, setToday] = useState(() => new Date().setHours(0, 0, 0, 0));
+  const reschedule = useRef<((now: number, target: number | null) => void) | null>(null);
   const { mode, deadline, remainingMs, durationMs, rounds, daily, history } = timer;
   const readClock = useMemo(() => trackDeadline(deadline), [deadline]);
   const week = useMemo(() => recentDays(today, { rounds, daily, history }), [today, rounds, daily, history]);
@@ -142,8 +143,13 @@ export function useTimer() {
   // A local file can share storage without receiving storage or focus events.
   // Pin a preview to the save we just read, before the asynchronous file read.
   function syncSnapshot() {
-    const latest = sync();
-    return latest ? savedSession(latest) : snapshot;
+    const latest = sync() ?? { durations, timer };
+    // The user can open history before the first clock callback after sleep.
+    const { now, update } = readClock();
+    const current = { ...latest, timer: update(latest.timer) };
+    reschedule.current?.(now, current.timer.deadline);
+    if (current.timer !== latest.timer) setSession(current);
+    return savedSession(current);
   }
 
   function sessionForExport() {
@@ -244,10 +250,9 @@ export function useTimer() {
   // Otherwise an immediate reload can lose progress before the first tick.
   useLayoutEffect(() => {
     let timeout: number;
-    // The deadline measures elapsed time. Callbacks only refresh the display.
-    const refresh = (event?: Event | "checkpoint") => {
+    // After sleep even a same-day review may need a new delay until midnight.
+    const schedule = (now: number, target: number | null) => {
       window.clearTimeout(timeout);
-      const { now, target, update } = readClock();
       setToday(new Date(now).setHours(0, 0, 0, 0));
       const left = target === null ? 0 : target - now;
       if (left > 0) {
@@ -257,6 +262,12 @@ export function useTimer() {
         const midnight = new Date(now).setHours(24, 0, 0, 0);
         timeout = window.setTimeout(refresh, midnight - now);
       }
+      return left;
+    };
+    // The deadline measures elapsed time. Callbacks only refresh the display.
+    const refresh = (event?: Event | "checkpoint") => {
+      const { now, target, update } = readClock();
+      const left = schedule(now, target);
       if ((event || left <= 0 || target !== deadline) && sync()) return;
       if (deadline === null) return;
       if (event === "checkpoint" && target === deadline && left > 0 && stored.current === readStorage(KEY)) {
@@ -276,6 +287,7 @@ export function useTimer() {
     const onStorage = (event: StorageEvent) => {
       if (event.key === KEY || event.key === null) sync();
     };
+    reschedule.current = schedule;
     window.addEventListener("storage", onStorage);
     // An edit may already have arrived between first render and subscription.
     refresh("checkpoint");
@@ -284,6 +296,7 @@ export function useTimer() {
     window.addEventListener("focus", refresh);
     window.addEventListener("pagehide", onPageState);
     return () => {
+      reschedule.current = null;
       window.clearTimeout(timeout);
       window.removeEventListener("storage", onStorage);
       document.removeEventListener("visibilitychange", onPageState);

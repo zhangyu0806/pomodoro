@@ -644,6 +644,25 @@ class BackupTest(BrowserTest):
         self.click("撤销恢复")
         self.check("25:00", 0)
 
+    def test_deadline_before_preview_shows_credit_and_preserves_it_for_undo(self):
+        self.open_backup()
+        raw = self.download()
+        self.click("开始")
+        now = self.page.evaluate("Date.now()")
+        self.clock.set_system_time(datetime.fromtimestamp(now / 1000 + 61, timezone.utc))
+        self.select(raw)
+        expect(self.page.get_by_text("当前累计 1 轮", exact=False)).to_be_visible()
+        expect(self.page.get_by_text("轮数或时长将减少", exact=False)).to_be_visible()
+        self.check_today(1, 1)
+        self.click("确认恢复")
+        self.check("01:00", 0)
+        self.click("撤销恢复")
+        self.check("00:00", 1)
+        self.clock.fast_forward(60_000)
+        self.page.reload()
+        self.check_today(1, 1)
+        self.check("00:00", 1)
+
     def test_deadline_while_preview_is_open_prevents_stale_restore(self):
         self.open_backup()
         raw = self.download()
