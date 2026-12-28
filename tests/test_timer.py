@@ -1190,6 +1190,65 @@ class TimerTest(BrowserTest):
         self.page.reload()
         self.check_today(1, 1)
 
+    def miss_setting_then_rewind(self, pause=False):
+        self.click("开始")
+        other = self.delay_tab_events()
+        self.clock.fast_forward(10_000)
+        other.get_by_role("slider", name="短休时长").press("ArrowRight")
+        if pause:
+            other.get_by_role("button", name="暂停", exact=True).click()
+        other.close()
+        expect(self.page.get_by_role("slider", name="短休时长")).to_have_value("5")
+        self.rewind_clock()
+
+    def test_wake_at_corrected_deadline_with_a_missed_duration_edit(self):
+        self.miss_setting_then_rewind()
+        self.clock.fast_forward(50_000)  # First callback since the rollback.
+        expect(self.page.get_by_role("slider", name="短休时长")).to_have_value("6")
+        self.check("00:00", 1)
+        self.check_today(1, 1)
+        self.clock.fast_forward(3_600_000)
+        self.page.reload()
+        self.check_today(1, 1)
+        self.click("开始短休")
+        self.check("06:00", 1)
+
+    def test_missed_settings_cannot_credit_the_uncorrected_day_after_sleep(self):
+        self.clock.set_system_time(datetime(2026, 1, 1, 15, 59, 20, tzinfo=timezone.utc))
+        self.miss_setting_then_rewind()
+        self.clock.fast_forward(90_000)  # Past both 23:59:50 and the old 00:00:20.
+        self.check("00:00", 1)
+        self.check_today(0, 0)
+        self.page.reload()
+        day = self.page.evaluate("JSON.parse(localStorage.getItem('pomodoro:v1')).timer.daily")
+        self.assertEqual(day, {"day": "2026-1-1", "rounds": 1, "minutes": 1})
+
+    def test_clock_correction_after_missed_edit_keeps_a_pause_from_either_tab(self):
+        self.miss_setting_then_rewind(pause=True)
+        self.clock.fast_forward(50_000)
+        self.check("00:50", 0)
+        expect(self.page.get_by_role("status")).to_have_text("专注已暂停")
+        self.click("重置")
+        self.page.get_by_role("slider", name="短休时长").press("ArrowLeft")
+        self.miss_setting_then_rewind()
+        self.click("暂停")
+        self.page.reload()
+        self.check("00:50", 0)
+        expect(self.page.get_by_role("status")).to_have_text("专注已暂停")
+
+    def test_stale_pause_cannot_stop_a_new_round_at_the_corrected_deadline(self):
+        self.click("开始")
+        other = self.delay_tab_events()
+        self.rewind_clock()
+        other.get_by_role("button", name="重置").click()
+        other.get_by_role("button", name="开始", exact=True).click()
+        saved = other.evaluate("localStorage.getItem('pomodoro:v1')")
+        self.click("暂停")
+        expect(self.page.get_by_role("status")).to_have_text("专注中")
+        self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+        self.clock.fast_forward(60_000)
+        self.check("00:00", 1)
+
     def test_pause_arriving_between_first_render_and_storage_subscription(self):
         self.click("开始")
         self.clock.fast_forward(10_000)

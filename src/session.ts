@@ -82,7 +82,7 @@ function recoverDeadline(timer: Timer, now: number, checkpoint?: string | null):
   return timer;
 }
 
-export function restore(raw: string | null, checkpoint?: string | null): Session {
+export function restore(raw: string | null, checkpoint?: string | null, correct?: (timer: Timer) => Timer): Session {
   const initial = { durations: DEFAULTS, timer: freshTimer("focus", DEFAULTS.focus) };
   if (!raw) return initial;
   try {
@@ -94,7 +94,10 @@ export function restore(raw: string | null, checkpoint?: string | null): Session
     }
     const totals = restoreTotals(original);
     const now = Date.now();
-    const timer = recoverDeadline(original, now, checkpoint);
+    // A live tab may know more elapsed time than the last saved checkpoint.
+    // Reconcile before advance chooses the day to credit.
+    const recovered = recoverDeadline(original, now, checkpoint);
+    const timer = recovered && correct ? correct(recovered) : recovered;
     if (!validTimer(timer, now)) {
       return { durations, timer: freshTimer("focus", durations.focus, totals) };
     }

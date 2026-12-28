@@ -15,8 +15,8 @@ const LONG_BREAK_INTERVAL = 4;
 // Only this page can undo a discard. Statistics stay in the current timer.
 type TimerView = Session & { discarded?: Pick<Timer, "mode" | "durationMs" | "remainingMs"> };
 
-function loadSession(raw: string | null) {
-  return restore(raw, readStorage(CHECKPOINT));
+function loadSession(raw: string | null, correct?: (timer: Timer) => Timer) {
+  return restore(raw, readStorage(CHECKPOINT), correct);
 }
 
 // A running timer is defined by its deadline. Avoid writing every display tick.
@@ -50,7 +50,11 @@ function keepPendingPause(previous: string | null, pending: string | null, lates
 
 // Wall time includes sleep. While this document is alive, the monotonic clock
 // also tells us if the wall clock moved backwards since this round started.
-function trackDeadline(deadline: number | null) {
+function trackDeadline(deadline: number | null, mode: Mode, durationMs: number, rounds: number) {
+  const sameRound = (timer: Timer) =>
+    timer.mode === mode && timer.durationMs === durationMs && timer.rounds === rounds &&
+    (timer.deadline === deadline ||
+      (deadline !== null && timer.deadline !== null && timer.recoveredFrom === deadline));
   let origin = Date.now() - Math.round(performance.now());
   return () => {
     const now = Date.now();
@@ -59,10 +63,16 @@ function trackDeadline(deadline: number | null) {
     const rollback = origin - sample;
     // Ignore differences caused by browser clock precision.
     const target = deadline !== null && rollback >= 1000 ? deadline - rollback : deadline;
-    const update = (timer: Timer) => advance(
-      target !== deadline && timer.deadline === deadline ? { ...timer, deadline: target } : timer, now,
-    );
-    return { now, target, update };
+    const correct = (timer: Timer) => {
+      // A missed edit to next-round settings can still carry the old deadline,
+      // or another tab may already have resumed it from the last checkpoint.
+      if (deadline !== null && target !== null && target < deadline &&
+          timer.deadline !== null && timer.deadline > target && sameRound(timer)) {
+        return { ...timer, deadline: target, recoveredFrom: deadline };
+      }
+      return timer;
+    };
+    return { now, target, sameRound, correct, update: (timer: Timer) => advance(correct(timer), now) };
   };
 }
 
@@ -78,7 +88,9 @@ export function useTimer() {
   const [today, setToday] = useState(() => new Date().setHours(0, 0, 0, 0));
   const reschedule = useRef<((now: number, target: number | null) => void) | null>(null);
   const { mode, deadline, remainingMs, durationMs, rounds, daily, history } = timer;
-  const readClock = useMemo(() => trackDeadline(deadline), [deadline]);
+  const readClock = useMemo(
+    () => trackDeadline(deadline, mode, durationMs, rounds), [deadline, mode, durationMs, rounds],
+  );
   const totals = useMemo(() => ({ rounds, daily, history }), [rounds, daily, history]);
   const week = useMemo(() => recentDays(today, totals), [today, totals]);
   const running = deadline !== null;
@@ -87,7 +99,7 @@ export function useTimer() {
     : rounds % LONG_BREAK_INTERVAL === 0 ? "long" : "short";
 
   // A suspended tab may wake before its storage events arrive.
-  const sync = useCallback((): Session | null => {
+  const sync = useCallback((clock = readClock()): Session | null => {
     // An explicit page-only import must never reconnect to the shared timer.
     if (pageOnly) return null;
     function failedSave() {
@@ -104,15 +116,7 @@ export function useTimer() {
     }
     let received: Session | null = null;
     if (raw !== stored.current) {
-      const latest = loadSession(raw);
-      // A new tab may have recovered our last checkpoint before our next tick.
-      // Only this same running round can benefit from the live clock reading.
-      if (deadline !== null && latest.timer.recoveredFrom === deadline && latest.timer.deadline !== null) {
-        const { now, target } = readClock();
-        if (target !== null && target < latest.timer.deadline) {
-          latest.timer = advance({ ...latest.timer, deadline: target }, now);
-        }
-      }
+      const latest = loadSession(raw, clock.correct);
       const pause = keepPendingPause(stored.current, pending.current, latest);
       // Sync the browser's save, but keep a displaced local edit available
       // for manual export in this tab. Never resurrect cleared storage.
@@ -120,8 +124,7 @@ export function useTimer() {
         setRecovery(null);
       } else if (!pause && unsaved.current && unsaved.current !== savedSession(latest)) {
         const local: Session = JSON.parse(unsaved.current);
-        const { now, update } = readClock();
-        setRecovery(createBackup({ ...local, timer: update(local.timer) }, now));
+        setRecovery(createBackup({ ...local, timer: clock.update(local.timer) }, clock.now));
       }
       stored.current = raw;
       pending.current = pause && savedSession(pause);
@@ -138,7 +141,7 @@ export function useTimer() {
     unsaved.current = null;
     setSaveStatus("saved");
     return received;
-  }, [deadline, readClock, pageOnly]);
+  }, [readClock, pageOnly]);
 
   const snapshot = savedSession({ durations, timer });
   // A reload immediately after the UI changes must see the same saved state.
@@ -215,12 +218,10 @@ export function useTimer() {
   // Read shared changes before queuing an action. Updated settings can coexist
   // with it, but a stale Pause must never resume a pause or stop a new round.
   function syncTimerAction() {
-    const latest = sync()?.timer;
-    return !latest || (
-      latest.mode === mode && latest.durationMs === durationMs &&
-      latest.deadline === deadline && latest.rounds === rounds &&
-      (running || (latest.remainingMs === remainingMs && isPaused(latest) === paused))
-    );
+    const clock = readClock();
+    const latest = sync(clock)?.timer;
+    return !latest || (clock.sameRound(latest) &&
+      (running || (latest.remainingMs === remainingMs && isPaused(latest) === paused)));
   }
 
   function switchMode(next: Mode) {
@@ -303,9 +304,10 @@ export function useTimer() {
     };
     // The deadline measures elapsed time. Callbacks only refresh the display.
     const refresh = (event?: Event | "checkpoint") => {
-      const { now, target, update } = readClock();
+      const clock = readClock();
+      const { now, target, update } = clock;
       const left = schedule(now, target);
-      if ((event || left <= 0 || target !== deadline) && sync()) return;
+      if ((event || left <= 0 || target !== deadline) && sync(clock)) return;
       if (deadline === null) return;
       if (!pageOnly && event === "checkpoint" && target === deadline && left > 0 && stored.current === readStorage(KEY)) {
         writeStorage(CHECKPOINT, JSON.stringify({ deadline, seen: now }));
