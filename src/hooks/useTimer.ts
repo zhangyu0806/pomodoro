@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { createBackup, type RestorePoint } from "../backup";
+import { createBackup, type Backup, type RestorePoint } from "../backup";
 import { recentDays } from "../history";
 import { readStorage, writeStorage } from "../storage";
 import {
@@ -22,6 +22,8 @@ function savedSession({ durations, timer }: Session) {
     durations, timer: timer.deadline === null ? timer : { ...timer, remainingMs: timer.durationMs },
   });
 }
+
+const EMPTY_SESSION = savedSession(restore(null));
 
 function keepPendingPause(previous: string | null, pending: string | null, latest: Session) {
   if (!previous || !pending || latest.timer.deadline === null) return null;
@@ -65,6 +67,8 @@ export function useTimer() {
   const [initial] = useState(() => readStorage(KEY) ?? null);
   const stored = useRef(initial);
   const pending = useRef<string | null>(null);
+  const unsaved = useRef<string | null>(null);
+  const [recovery, setRecovery] = useState<Backup | null>(null);
   const [storageError, setStorageError] = useState(false);
   const [{ durations, timer }, setSession] = useState(() => loadSession(initial));
   const [today, setToday] = useState(() => new Date().setHours(0, 0, 0, 0));
@@ -78,9 +82,16 @@ export function useTimer() {
 
   // A suspended tab may wake before its storage events arrive.
   const sync = useCallback((): Session | null => {
+    function failedSave() {
+      const edit = pending.current;
+      // A fresh page opened while storage was unavailable may have no edits.
+      const untouched = stored.current === null && edit === EMPTY_SESSION;
+      unsaved.current = !untouched && edit !== stored.current ? edit : null;
+      setStorageError(true);
+    }
     const raw = readStorage(KEY);
     if (raw === undefined) {
-      setStorageError(true);
+      failedSave();
       return null;
     }
     let received: Session | null = null;
@@ -95,6 +106,15 @@ export function useTimer() {
         }
       }
       const pause = keepPendingPause(stored.current, pending.current, latest);
+      // Sync the browser's save, but keep a displaced local edit available
+      // for manual export in this tab. Never resurrect cleared storage.
+      if (!raw) {
+        setRecovery(null);
+      } else if (!pause && unsaved.current && unsaved.current !== savedSession(latest)) {
+        const local: Session = JSON.parse(unsaved.current);
+        const { now, update } = readClock();
+        setRecovery(createBackup({ ...local, timer: update(local.timer) }, now));
+      }
       stored.current = raw;
       pending.current = pause && savedSession(pause);
       received = pause ?? latest;
@@ -102,11 +122,12 @@ export function useTimer() {
     }
     const next = pending.current;
     if (next !== null && next !== raw && !writeStorage(KEY, next)) {
-      setStorageError(true);
+      failedSave();
       return received;
     }
     stored.current = next ?? raw;
     pending.current = null;
+    unsaved.current = null;
     setStorageError(false);
     return received;
   }, [deadline, readClock]);
@@ -119,8 +140,11 @@ export function useTimer() {
   }, [snapshot, sync]);
 
   function sessionForExport() {
-    // Another tab may have paused while this page's storage events were delayed.
-    return sync() ?? { durations, timer: readClock().update(timer) };
+    // If access returns on this very click, export the unsaved progress the
+    // user could see. Otherwise honor any pause we missed from another tab.
+    const protectLocal = unsaved.current === snapshot;
+    const latest = sync();
+    return !protectLocal && latest ? latest : { durations, timer: readClock().update(timer) };
   }
 
   function applyBackup(next: Session, expected: string): RestorePoint | null {
@@ -261,6 +285,7 @@ export function useTimer() {
   return {
     mode, rounds, running, paused, durations, switchMode, toggleTimer, setDuration, resetDurations, storageError,
     week, sessionForExport, snapshot, applyBackup,
+    recovery, dismissRecovery: () => setRecovery(null),
     nextMode, startNext, durationChanged: durations[mode] * 60_000 !== durationMs,
     hasCustomDurations: MODES.some((m) => durations[m] !== DEFAULTS[m]),
     remaining: Math.ceil(remainingMs / 1000),

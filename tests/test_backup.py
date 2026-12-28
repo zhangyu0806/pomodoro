@@ -275,6 +275,104 @@ class BackupTest(BrowserTest):
         self.assertTrue(timer["paused"])
         self.check("00:40", 0)
 
+    def temporarily_isolate_existing_save(self):
+        self.click("恢复默认时长")
+        self.click("开始")
+        self.clock.fast_forward(10_000)
+        self.click("暂停")
+        original = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
+        self.page.add_init_script("""(() => {
+            const get = Storage.prototype.getItem;
+            Storage.prototype.getItem = function(key) {
+                if (key === 'pomodoro:v1') throw new DOMException('blocked', 'SecurityError');
+                return get.call(this, key);
+            };
+            window.reconnect = () => { Storage.prototype.getItem = get; };
+        })()""")
+        self.page.reload()
+        expect(self.page.get_by_role("note")).to_be_visible()
+        return original
+
+    def test_export_when_storage_returns_keeps_visible_progress_and_prior_save(self):
+        original = self.temporarily_isolate_existing_save()
+        self.page.get_by_role("slider", name="专注时长").press("Home")
+        self.click("开始")
+        self.clock.fast_forward(6_500)
+        self.click("暂停")
+        self.open_backup()
+        self.page.evaluate("reconnect()")
+        exported = json.loads(self.download())["session"]
+        self.assertEqual(exported["timer"]["remainingMs"], 53_500)
+        self.assertEqual(exported["durations"]["focus"], 1)
+        self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), original)
+        self.check("24:50", 0)
+        self.assertEqual(json.loads(self.download())["session"], json.loads(original))
+
+    def test_displaced_unsaved_progress_can_be_exported_after_refocus(self):
+        original = self.temporarily_isolate_existing_save()
+        self.page.get_by_role("slider", name="专注时长").press("Home")
+        self.click("开始")
+        self.clock.fast_forward(60_000)
+        self.click("开始短休")
+        self.clock.fast_forward(7_250)
+        self.page.evaluate("reconnect(); window.dispatchEvent(new Event('focus'))")
+        self.check("24:50", 0)
+        expect(self.page.get_by_role("note")).to_have_count(0)
+        self.clock.fast_forward(600_000)
+        self.open_backup()
+        with self.page.expect_download() as info:
+            self.click("导出未保存进度")
+        raw = info.value.path().read_bytes()
+        timer = json.loads(raw)["session"]["timer"]
+        self.assertTrue(timer["paused"])
+        self.assertEqual(timer["remainingMs"], 292_750)
+        self.assertEqual(timer["daily"]["minutes"], 1)
+        self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), original)
+        self.select(raw)
+        self.click("确认恢复")
+        self.check("04:53", 1)
+        self.check_today(1, 1)
+        self.click("撤销恢复")
+        self.check("24:50", 0)
+        self.page.reload()
+        self.page.evaluate("reconnect(); window.dispatchEvent(new Event('focus'))")
+        self.open_backup()
+        expect(self.page.get_by_role("button", name="导出未保存进度")).to_have_count(0)
+
+    def test_conflicting_save_keeps_one_private_export_until_dismissed(self):
+        self.click("开始")
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        self.clock.fast_forward(17_000)
+        self.page.evaluate("""() => {
+            Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError'); };
+        }""")
+        self.click("暂停")
+        other.get_by_role("button", name="短休", exact=True).click()
+        expect(self.page.get_by_role("status")).to_have_text("短休")
+        expect(self.page.locator("summary")).to_contain_text("有未保存的进度")
+        expect(other.locator("summary")).not_to_contain_text("有未保存的进度")
+        self.open_backup()
+        self.assertEqual(json.loads(self.download())["session"]["timer"]["mode"], "short")
+        with self.page.expect_download() as info:
+            self.click("导出未保存进度")
+        timer = json.loads(info.value.path().read_bytes())["session"]["timer"]
+        self.assertTrue(timer["paused"])
+        self.assertEqual(timer["remainingMs"], 43_000)
+        self.click("忽略")
+        expect(self.page.get_by_role("button", name="导出备份")).to_be_focused()
+        expect(self.page.get_by_role("button", name="导出未保存进度")).to_have_count(0)
+        expect(self.page.get_by_text("下载未开始", exact=False)).to_have_count(0)
+        expect(self.page.locator("summary")).not_to_contain_text("有未保存的进度")
+        self.check("05:00", 0)
+
+    def test_unreadable_startup_without_edits_does_not_offer_empty_recovery(self):
+        self.temporarily_isolate_existing_save()
+        self.page.evaluate("reconnect(); window.dispatchEvent(new Event('focus'))")
+        self.check("24:50", 0)
+        self.open_backup()
+        expect(self.page.get_by_role("button", name="导出未保存进度")).to_have_count(0)
+
     def test_undo_restores_previous_totals_and_pauses_at_confirmation(self):
         self.open_backup()
         old = self.download()

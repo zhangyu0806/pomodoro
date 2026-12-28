@@ -12,12 +12,16 @@ interface Props {
   sessionForExport: () => Session;
   snapshot: string;
   applyBackup: (next: Session, expected: string) => RestorePoint | null;
+  recovery: Backup | null;
+  dismissRecovery: () => void;
 }
 
 type Transfer = { kind: "download" | "copy"; text: string } | { kind: "paste" };
 const textArea = "w-full min-w-0 p-2 type-mono bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[var(--radius-input)]";
 
-export function LocalBackup({ rounds, week, sessionForExport, snapshot, applyBackup }: Props) {
+export function LocalBackup({
+  rounds, week, sessionForExport, snapshot, applyBackup, recovery, dismissRecovery,
+}: Props) {
   const picker = useRef<HTMLInputElement>(null);
   const exportButton = useRef<HTMLButtonElement>(null);
   const pasteButton = useRef<HTMLButtonElement>(null);
@@ -35,10 +39,9 @@ export function LocalBackup({ rounds, week, sessionForExport, snapshot, applyBac
     if (undo && snapshot !== undo.after) setUndo(null);
   }, [snapshot, undo]);
 
-  function download() {
+  function download(backup: Backup) {
     selection.current++;
     setMessage("");
-    const backup = createBackup(sessionForExport());
     const text = JSON.stringify(backup, null, 2);
     // Browsers may silently block downloads. Offer the exact snapshot we tried to save.
     try {
@@ -96,6 +99,7 @@ export function LocalBackup({ rounds, week, sessionForExport, snapshot, applyBac
 
   const incoming = preview?.backup.session;
   const stats = incoming && previewHistory(week, incoming.timer);
+  const displaced = recovery?.session.timer;
   return (
     <details
       className="w-full compact:col-span-2 mt-r3 pt-r2 border-t border-[var(--color-border)] type-body-sm"
@@ -119,13 +123,29 @@ export function LocalBackup({ rounds, week, sessionForExport, snapshot, applyBac
         }
       }}
     >
-      <summary className="cursor-pointer py-1">本地备份与恢复</summary>
+      <summary className="cursor-pointer py-1">
+        <span>本地备份与恢复</span><span aria-live="polite">{recovery && " · 有未保存的进度"}</span>
+      </summary>
       {open && <OfflineStatus />}
+      {recovery && displaced && !preview && (
+        <div className="mt-3 grid gap-2">
+          <p>已同步浏览器中的进度。刷新或关闭前，可单独导出本页未保存的记录。</p>
+          <p>{MODE_NAMES[displaced.mode]} {formatTime(Math.ceil(displaced.remainingMs / 1000))} · 累计 {displaced.rounds} 轮</p>
+          <div className="flex flex-wrap gap-3">
+            <Button variant="ghost" onClick={() => download(recovery)}>导出未保存进度</Button>
+            <button type="button" className="underline cursor-pointer" onClick={() => {
+              dismissRecovery();
+              if (transfer?.kind !== "paste") setTransfer(null);
+              exportButton.current?.focus();
+            }}>忽略</button>
+          </div>
+        </div>
+      )}
       <p className="mt-2 text-[var(--color-text-muted)]">
         文件保存在本机。导出时会保存剩余时间，原计时继续，恢复后保持暂停。
       </p>
       <div className="flex flex-wrap gap-2 mt-3">
-        <Button ref={exportButton} variant="ghost" onClick={download}>导出备份</Button>
+        <Button ref={exportButton} variant="ghost" onClick={() => download(createBackup(sessionForExport()))}>导出备份</Button>
         <Button ref={chooseButton} variant="ghost" onClick={() => picker.current?.click()}>选择备份</Button>
         {!preview && (
           <button ref={pasteButton} type="button" className="underline cursor-pointer" aria-expanded={transfer?.kind === "paste"}
