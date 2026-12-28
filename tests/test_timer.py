@@ -1817,11 +1817,14 @@ class TimerTest(BrowserTest):
         self.page.reload()
         self.check("00:55", 0)
 
-    def delay_unsaved_pause(self):
+    def prepare_delayed_events(self):
         self.page.add_init_script("""for (const name of ['storage', 'focus', 'visibilitychange', 'pageshow']) {
             window.addEventListener(name, e => { if (window.delayed) e.stopImmediatePropagation(); }, true);
         }""")
         self.page.reload()
+
+    def delay_unsaved_pause(self):
+        self.prepare_delayed_events()
         self.click("开始")
         other = self.page.context.new_page()
         other.goto(BASE)
@@ -1905,6 +1908,48 @@ class TimerTest(BrowserTest):
         self.check("00:01", 0)
         self.clock.fast_forward(1)
         self.check_today(1, 1)
+
+    def delay_undo_after_import(self, switch):
+        self.prepare_delayed_events()
+        self.click("开始")
+        self.clock.fast_forward(1_000)
+        self.page.locator("summary").click()
+        with self.page.expect_download() as info:
+            self.click("导出备份")
+        self.click("重置")
+        self.page.locator('input[type="file"]').set_input_files(info.value.path())
+        self.click("确认恢复")
+        self.page.locator("summary").click()
+        self.check("00:59", 0)
+        self.click("继续")
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        self.clock.fast_forward(11_789)
+        self.page.evaluate("window.delayed = true")
+        self.block_timer_writes()
+        self.click("长休" if switch else "重置")
+        self.click("撤销切换" if switch else "撤销重置")
+        expect(self.page.get_by_role("status")).to_have_text("专注已暂停")
+        expect(self.page.get_by_role("note")).to_be_visible()
+        other.get_by_role("slider", name="短休时长").press("ArrowRight")
+        return other
+
+    def test_restored_round_keeps_unsaved_reset_undo_after_remote_settings(self):
+        other = self.delay_undo_after_import(switch=False)
+        self.check_pause_after_old_deadline(other)
+
+    def test_restored_round_keeps_unsaved_switch_undo_after_clock_correction(self):
+        other = self.delay_undo_after_import(switch=True)
+        self.rewind_clock()
+        other.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(other.get_by_role("timer")).to_have_text("00:48")
+        self.check_pause_after_old_deadline(other)
+
+    def test_unsaved_undo_of_imported_round_cannot_pause_a_new_run(self):
+        other = self.delay_undo_after_import(switch=True)
+        other.get_by_role("button", name="重置").click()
+        other.get_by_role("button", name="开始", exact=True).click()
+        self.check_displaced_pause(other)
 
     def test_late_retry_keeps_pause_after_tab_only_changed_settings_and_closed(self):
         other, _ = self.delay_unsaved_pause()

@@ -53,10 +53,16 @@ function keepPendingPause(previous: string | null, pending: string | null, lates
     comparable.recoveredFrom = before.recoveredFrom;
   }
   if (savedSession({ durations: base.durations, timer: comparable }) !== previous) return null;
+  // Import and undo can construct the same timer in different property orders.
+  // An unsaved pause may change the remainder, never the mode, length or totals.
+  const prior = local.timer;
+  const current = latest.timer;
+  if (prior.mode !== current.mode || prior.durationMs !== current.durationMs || prior.rounds !== current.rounds ||
+      JSON.stringify(prior.daily) !== JSON.stringify(current.daily) ||
+      JSON.stringify(prior.history) !== JSON.stringify(current.history)) return null;
   const paused = {
-    ...latest.timer, remainingMs: local.timer.remainingMs, deadline: null, observedAt: undefined, recoveredFrom: undefined, paused: true,
+    ...current, remainingMs: prior.remainingMs, deadline: null, observedAt: undefined, recoveredFrom: undefined, paused: true,
   };
-  if (savedSession({ ...local, timer: paused }) !== pending) return null;
   const durations = { ...latest.durations };
   for (const mode of MODES) {
     if (durations[mode] === base.durations[mode]) durations[mode] = local.durations[mode];
