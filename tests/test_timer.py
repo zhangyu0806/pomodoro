@@ -1899,6 +1899,26 @@ class TimerTest(BrowserTest):
         self.click("开始短休")
         self.check("05:00", 2)
 
+    def test_delivered_pause_cannot_turn_held_space_into_resume_before_paint(self):
+        self.click("开始")
+        self.clock.fast_forward(12_789)
+        pause = self.page.get_by_role("button", name="暂停")
+        pause.focus()
+        pause.evaluate("""button => {
+            button.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
+            const current = JSON.parse(localStorage["pomodoro:v1"]);
+            Object.assign(current.timer, { deadline: null, paused: true, remainingMs: 47_211 });
+            delete current.timer.runId;
+            delete current.observedAt;
+            localStorage.setItem("pomodoro:v1", JSON.stringify(current));
+            document.dispatchEvent(new Event("visibilitychange"));
+            button.click();
+        }""")
+        self.clock.fast_forward(60_000)
+        self.check("00:48", 0)
+        expect(self.page.get_by_role("status")).to_have_text("专注已暂停")
+        self.assertEqual(self.page.evaluate("JSON.parse(localStorage['pomodoro:v1']).timer.remainingMs"), 47_211)
+
     def test_held_control_cannot_reset_or_pause_a_new_round_from_another_tab(self):
         self.click("开始")
         self.clock.fast_forward(3_000)

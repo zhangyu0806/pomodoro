@@ -575,6 +575,49 @@ class BackupTest(BrowserTest):
             self.check(display, 1)
             expect(self.page.get_by_role("slider", name="专注时长")).to_have_value("22")
 
+    def activate_as_edit_arrives(self, action, event):
+        # Reproduce an edit delivered just before activation, before the
+        # next paint. The saved value and the action must agree immediately.
+        self.page.get_by_role("button", name=action, exact=True).evaluate("""(button, event) => {
+            const key = "pomodoro:v1";
+            const current = JSON.parse(localStorage.getItem(key));
+            current.durations.long = 60;
+            const newValue = JSON.stringify(current);
+            localStorage.setItem(key, newValue);
+            window.dispatchEvent(event === "storage"
+                ? new StorageEvent("storage", { key, newValue }) : new Event(event));
+            button.click();
+        }""", event)
+        expect(self.page.get_by_role("slider", name="长休时长")).to_have_value("60")
+        self.assertEqual(self.page.evaluate("JSON.parse(localStorage['pomodoro:v1']).durations.long"), 60)
+
+    def test_confirmation_cannot_overwrite_a_setting_delivered_before_paint(self):
+        self.open_backup()
+        raw = self.download()
+        self.click("恢复默认时长")
+        self.select(raw)
+        self.activate_as_edit_arrives("确认恢复", "storage")
+        expect(self.page.get_by_text("未恢复备份", exact=False)).to_be_visible()
+        self.check("25:00", 0)
+
+    def test_undo_cannot_overwrite_a_setting_delivered_on_pageshow(self):
+        self.open_backup()
+        raw = self.download()
+        self.click("恢复默认时长")
+        self.select(raw)
+        self.click("确认恢复")
+        self.activate_as_edit_arrives("撤销恢复", "pageshow")
+        expect(self.page.get_by_role("button", name="撤销恢复")).to_have_count(0)
+        self.page.reload()
+        self.check("01:00", 0)
+
+    def test_export_in_same_task_as_focus_uses_the_newly_received_settings(self):
+        self.open_backup()
+        with self.page.expect_download() as info:
+            self.activate_as_edit_arrives("导出备份", "focus")
+        exported = json.loads(info.value.path().read_bytes())["session"]
+        self.assertEqual(exported["durations"], {"focus": 1, "short": 5, "long": 60})
+
     def test_stale_preview_or_failed_write_cannot_override_newer_progress(self):
         self.open_backup()
         raw = self.download()

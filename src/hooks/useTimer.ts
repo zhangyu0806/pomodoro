@@ -198,6 +198,12 @@ export function useTimer() {
     return received;
   }, [readClock, pageOnly, runId]);
 
+  // Browser events can run just before a click. Publish the received
+  // session and its handlers together: otherwise stored.current already
+  // matches the new save, but Confirm, Undo or Pause still sees the old one.
+  const receive = useCallback((clock?: ReturnType<typeof readClock>) =>
+    flushSync(() => sync(clock)), [sync]);
+
   const snapshot = savedSession({ durations, timer });
   // A reload immediately after the UI changes must see the same saved state.
   useLayoutEffect(() => {
@@ -215,8 +221,8 @@ export function useTimer() {
       if (!previous || (!paused && (!runId || rawSession(previous)?.timer?.runId !== runId))) return;
     }
     const raw = readStorage(KEY);
-    if (raw !== undefined && raw !== stored.current) sync();
-  }, [sync, pageOnly, paused, runId]);
+    if (raw !== undefined && raw !== stored.current) receive();
+  }, [receive, pageOnly, paused, runId]);
 
   // A user action may arrive before the first timer callback after sleep.
   // Settle the original round before editing settings or exporting a copy.
@@ -379,7 +385,10 @@ export function useTimer() {
       const clock = readClock();
       const { now, target, update } = clock;
       const left = schedule(now, target);
-      if ((event || left <= 0 || target !== deadline) && sync(clock)) return;
+      // Checkpoints already run in a layout effect or a synchronous pagehide.
+      if (event || left <= 0 || target !== deadline) {
+        if (event === "checkpoint" ? sync(clock) : receive(clock)) return;
+      }
       if (deadline === null) return;
       if (!pageOnly && event === "checkpoint" && target === deadline && left > 0) {
         // Failed settings can coexist with this run. A failed new start must
@@ -402,7 +411,7 @@ export function useTimer() {
       } else refresh(event);
     };
     const onStorage = (event: StorageEvent) => {
-      if (event.key === KEY || event.key === null) sync();
+      if (event.key === KEY || event.key === null) receive();
     };
     reschedule.current = schedule;
     window.addEventListener("storage", onStorage);
@@ -421,7 +430,7 @@ export function useTimer() {
       window.removeEventListener("focus", refresh);
       window.removeEventListener("pagehide", onPageState);
     };
-  }, [deadline, runId, readClock, sync, pageOnly]);
+  }, [deadline, runId, readClock, sync, receive, pageOnly]);
 
   // Track the completed round so that editing next-round settings keeps
   // the original reminder and its wait time.
