@@ -56,6 +56,7 @@ export function LocalBackup({
   const exportButton = useRef<HTMLButtonElement>(null);
   const recoveryButton = useRef<HTMLButtonElement>(null);
   const pasteButton = useRef<HTMLButtonElement>(null);
+  const showTextButton = useRef<HTMLButtonElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const output = useRef<HTMLTextAreaElement>(null);
   const chooseButton = useRef<HTMLButtonElement>(null);
@@ -72,12 +73,18 @@ export function LocalBackup({
     if (undo && snapshot !== undo.after) setUndo(null);
   }, [snapshot, undo]);
 
-  // A blocked repeat download reuses the textarea. Select only on a new request.
+  // Focus alone can leave a newly inserted field below the viewport. Reveal
+  // it only on a new transfer, without disturbing later edits or selections.
   useLayoutEffect(() => {
-    if (transfer?.kind === "copy") {
-      output.current?.focus();
-      output.current?.select();
+    if (!transfer) return;
+    if (transfer.kind === "download") {
+      showTextButton.current?.scrollIntoView({ block: "nearest" });
+      return;
     }
+    const field = transfer.kind === "copy" ? output.current : input.current;
+    field?.focus({ preventScroll: true });
+    if (transfer.kind === "copy") field?.select();
+    field?.scrollIntoView({ block: "center" });
   }, [transfer]);
 
   function download(backup: Backup, fromRecovery = false) {
@@ -234,7 +241,7 @@ export function LocalBackup({
         />
       </div>
       {transfer?.kind === "download" && (
-        <button type="button" className="mt-3 underline cursor-pointer"
+        <button ref={showTextButton} type="button" className="mt-3 scroll-my-2 underline cursor-pointer"
           onClick={() => setTransfer({ ...transfer, kind: "copy" })}>
           下载未开始？查看备份内容
         </button>
@@ -250,7 +257,7 @@ export function LocalBackup({
       {transfer?.kind === "paste" && (
         <div className="mt-3 grid justify-items-start gap-2">
           {/* One extra character ensures a truncated oversized paste still fails validation. */}
-          <textarea ref={input} autoFocus rows={4} className={textArea} aria-label="粘贴备份内容"
+          <textarea ref={input} rows={4} className={textArea} aria-label="粘贴备份内容"
             spellCheck={false} autoComplete="off" autoCapitalize="none" autoCorrect="off"
             maxLength={MAX_BACKUP_BYTES + 1} placeholder="在此粘贴完整的番茄钟 JSON 备份" />
           <Button variant="ghost" onClick={() => {

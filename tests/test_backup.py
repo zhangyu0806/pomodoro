@@ -272,6 +272,44 @@ class BackupTest(BrowserTest):
         self.click("撤销恢复")
         self.check("25:00", 0)
 
+    def test_pasting_and_copying_reveal_the_focused_backup_text(self):
+        self.page.set_viewport_size({"width": 375, "height": 667})
+        self.open_backup()
+        self.page.evaluate("() => { URL.createObjectURL = () => { throw new Error('denied'); }; }")
+        for trigger, label in (("粘贴备份", "粘贴备份内容"), ("导出备份", "备份内容")):
+            button = self.page.get_by_role("button", name=trigger, exact=True)
+            button.evaluate("el => el.scrollIntoView({block: 'end'})")
+            button.press("Enter")
+            field = self.page.get_by_role("textbox", name=label, exact=True)
+            expect(field).to_be_focused()
+            expect(field).to_be_in_viewport(ratio=1)
+            if trigger == "导出备份":
+                self.assertTrue(field.evaluate("el => el.selectionStart === 0 && el.selectionEnd === el.value.length"))
+            else:
+                expect(self.page.get_by_role("button", name="预览备份")).to_be_in_viewport(ratio=1)
+            field.press("Escape")
+            expect(button).to_be_focused()
+            expect(button).to_be_in_viewport(ratio=1)
+
+    def test_silent_download_fallback_is_visible_without_moving_keyboard_focus(self):
+        self.page.set_viewport_size({"width": 480, "height": 260})
+        self.open_backup()
+        self.page.evaluate("() => { HTMLAnchorElement.prototype.click = () => {}; }")
+        button = self.page.get_by_role("button", name="导出备份", exact=True)
+        button.evaluate("el => el.scrollIntoView({block: 'end'})")
+        button.press("Space")
+        expect(button).to_be_focused()
+        expect(button).to_be_in_viewport(ratio=1)
+        show = self.page.get_by_role("button", name="下载未开始？查看备份内容")
+        expect(show).to_be_in_viewport(ratio=1)
+        show.press("Enter")
+        field = self.page.get_by_role("textbox", name="备份内容", exact=True)
+        expect(field).to_be_in_viewport(ratio=1)
+        expect(field).to_be_focused()
+        self.assertEqual(json.loads(field.input_value())["session"]["timer"]["rounds"], 0)
+        field.press("Escape")
+        expect(button).to_be_focused()
+
     def test_blocked_download_offers_a_snapshot_without_clipboard_or_storage(self):
         self.click("开始")
         self.clock.fast_forward(10_500)
