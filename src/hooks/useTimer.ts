@@ -16,6 +16,33 @@ function loadSession(raw: string | null) {
   return restore(raw, readStorage(CHECKPOINT));
 }
 
+// A running timer is defined by its deadline. Avoid writing every display tick.
+function savedSession({ durations, timer }: Session) {
+  return JSON.stringify({
+    durations, timer: timer.deadline === null ? timer : { ...timer, remainingMs: timer.durationMs },
+  });
+}
+
+function keepPendingPause(previous: string | null, pending: string | null, latest: Session) {
+  if (!previous || !pending || latest.timer.deadline === null) return null;
+  const local: Session = JSON.parse(pending); // Only snapshots produced by savedSession.
+  if (!isPaused(local.timer)) return null;
+
+  // Only merge if the other tab left the entire shared timer unchanged and
+  // our local edit paused that same round. A new deadline or credit wins.
+  const base = loadSession(previous);
+  if (savedSession({ ...base, timer: latest.timer }) !== previous) return null;
+  const paused = {
+    ...latest.timer, remainingMs: local.timer.remainingMs, deadline: null, recoveredFrom: undefined, paused: true,
+  };
+  if (JSON.stringify(paused) !== JSON.stringify(local.timer)) return null;
+  const durations = { ...latest.durations };
+  for (const mode of MODES) {
+    if (durations[mode] === base.durations[mode]) durations[mode] = local.durations[mode];
+  }
+  return { durations, timer: local.timer };
+}
+
 // Wall time includes sleep. While this document is alive, the monotonic clock
 // also tells us if the wall clock moved backwards since this round started.
 function trackDeadline(deadline: number | null) {
@@ -56,11 +83,8 @@ export function useTimer() {
       setStorageError(true);
       return null;
     }
+    let received: Session | null = null;
     if (raw !== stored.current) {
-      // A newer edit in another tab supersedes any local retry.
-      stored.current = raw;
-      pending.current = null;
-      setStorageError(false);
       const latest = loadSession(raw);
       // A new tab may have recovered our last checkpoint before our next tick.
       // Only this same running round can benefit from the live clock reading.
@@ -70,24 +94,24 @@ export function useTimer() {
           latest.timer = advance({ ...latest.timer, deadline: target }, now);
         }
       }
-      setSession(latest);
-      return latest;
+      const pause = keepPendingPause(stored.current, pending.current, latest);
+      stored.current = raw;
+      pending.current = pause && savedSession(pause);
+      received = pause ?? latest;
+      setSession(received);
     }
     const next = pending.current;
     if (next !== null && next !== raw && !writeStorage(KEY, next)) {
       setStorageError(true);
-      return null;
+      return received;
     }
     stored.current = next ?? raw;
     pending.current = null;
     setStorageError(false);
-    return null;
+    return received;
   }, [deadline, readClock]);
 
-  // A running timer is defined by its deadline. Avoid writing every display tick.
-  const snapshot = JSON.stringify({
-    durations, timer: { ...timer, remainingMs: running ? durationMs : remainingMs },
-  });
+  const snapshot = savedSession({ durations, timer });
   // A reload immediately after the UI changes must see the same saved state.
   useLayoutEffect(() => {
     pending.current = snapshot;

@@ -35,7 +35,7 @@ export function FocusHistory({ days, rounds, storageError }: Props) {
           </svg>
         </button>
         {storageError && (
-          <p role="note" className="w-full text-center">本地存储不可用，刷新或关闭页面可能丢失进度。</p>
+          <p role="note" className="w-full text-center">本地存储不可用，进度可能未同步。刷新或关闭前请导出备份。</p>
         )}
       </div>
       <section id="focus-history" hidden={!open} className="w-full compact:col-span-2 mb-section-sm">

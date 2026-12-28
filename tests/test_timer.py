@@ -1125,6 +1125,80 @@ class TimerTest(BrowserTest):
         self.check("00:30", 0)
         expect(self.page.get_by_role("status")).to_have_text("专注已暂停")
 
+    def block_timer_writes(self):
+        self.page.evaluate("""() => {
+            const write = Storage.prototype.setItem;
+            window.restoreWrites = () => {
+                Storage.prototype.setItem = write;
+                window.dispatchEvent(new Event('pageshow'));
+            };
+            Storage.prototype.setItem = function(key, value) {
+                if (key === 'pomodoro:v1') throw new DOMException('full', 'QuotaExceededError');
+                return write.call(this, key, value);
+            };
+        }""")
+
+    def test_unsaved_pause_survives_other_tabs_setting_changes_and_retries(self):
+        self.click("开始")
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        self.clock.fast_forward(12_250)
+        self.block_timer_writes()
+        self.click("暂停")
+        self.page.get_by_role("slider", name="长休时长").press("Home")
+        other.get_by_role("slider", name="专注时长").press("End")
+        expect(self.page.get_by_role("slider", name="专注时长")).to_have_value("60")
+        expect(self.page.get_by_role("status")).to_have_text("专注已暂停")
+        expect(self.page.get_by_role("note")).to_contain_text("请导出备份")
+        self.clock.fast_forward(10_000)
+        self.check("00:48", 0)
+        other.get_by_role("slider", name="短休时长").press("Home")
+        expect(self.page.get_by_role("slider", name="短休时长")).to_have_value("1")
+        self.page.evaluate("restoreWrites()")
+        expect(self.page.get_by_role("note")).to_have_count(0)
+        expect(other.get_by_role("status")).to_have_text("专注已暂停")
+        expect(other.get_by_role("slider", name="长休时长")).to_have_value("1")
+        self.clock.fast_forward(60_000)
+        self.page.reload()
+        self.check("00:48", 0)
+        self.click("继续")
+        self.clock.fast_forward(47_750)
+        self.check_today(1, 1)
+        self.click("重来")
+        self.check("60:00", 1)
+
+    def test_unsaved_pause_is_retried_even_when_the_setting_change_matches(self):
+        self.click("开始")
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        self.clock.fast_forward(5_000)
+        self.block_timer_writes()
+        self.click("暂停")
+        self.page.get_by_role("slider", name="专注时长").press("End")
+        other.get_by_role("slider", name="专注时长").press("End")
+        self.page.evaluate("restoreWrites()")
+        expect(other.get_by_role("status")).to_have_text("专注已暂停")
+        self.page.reload()
+        self.check("00:55", 0)
+
+    def test_unsaved_pause_cannot_replace_a_new_deadline_or_completion(self):
+        self.click("开始")
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        self.clock.fast_forward(10_000)
+        self.block_timer_writes()
+        self.click("暂停")
+        other.get_by_role("button", name="重置", exact=True).click()
+        other.get_by_role("button", name="开始", exact=True).click()
+        expect(self.page.get_by_role("status")).to_have_text("专注中")
+        self.clock.fast_forward(5_000)
+        self.click("暂停")
+        self.clock.fast_forward(55_000)
+        expect(self.page.get_by_role("status")).to_have_text("专注已完成")
+        self.page.evaluate("restoreWrites()")
+        self.page.reload()
+        self.check_today(1, 1)
+
     def test_failed_pause_write_retries_unless_another_tab_changed_the_timer(self):
         self.click("开始")
         for remote_change in (False, True):
