@@ -7,9 +7,20 @@ export function useFocusFallback(target: RefObject<HTMLElement | null>) {
     if (!button) return;
     return () => {
       if (button !== document.activeElement) return;
+      // Keep a visible action in view on short screens, but leave the page
+      // in place if the user has already scrolled away from that action.
+      const { top, bottom } = button.getBoundingClientRect();
+      const inView = bottom > 0 && top < window.innerHeight;
       const move = () => {
-        if (!button.isConnected && document.activeElement === document.body) {
-          target.current?.focus({ preventScroll: true });
+        const next = target.current;
+        if (button.isConnected || document.activeElement !== document.body || !next) return;
+        next.focus({ preventScroll: true });
+        if (inView && document.activeElement === next) {
+          // Native focus can align to the very edge just before a line wraps.
+          const bounds = next.getBoundingClientRect();
+          if (bounds.top < 0 || bounds.bottom > window.innerHeight) {
+            next.scrollIntoView({ block: "center" });
+          }
         }
       };
       // Wait for the new label. Firefox file windows can ignore focus for

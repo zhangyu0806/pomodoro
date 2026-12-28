@@ -915,6 +915,37 @@ class TimerTest(BrowserTest):
         expect(self.page.get_by_role("slider", name="专注时长")).to_be_focused()
         self.check("05:00", 1)
 
+    def focus_defaults_in_short_window(self):
+        self.page.set_viewport_size({"width": 480, "height": 260})
+        self.page.evaluate("document.documentElement.style.fontSize = '200%'")
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        self.page.get_by_role("button", name="近 7 天").focus()
+        self.page.keyboard.press("Tab")
+        defaults = self.page.get_by_role("button", name="恢复默认时长")
+        expect(defaults).to_be_focused()
+        return defaults, other
+
+    def test_remote_reset_keeps_visible_keyboard_focus_on_a_short_screen(self):
+        defaults, other = self.focus_defaults_in_short_window()
+        defaults.evaluate("button => button.scrollIntoView({ block: 'end' })")
+        expect(defaults).to_be_in_viewport(ratio=1)
+        other.get_by_role("button", name="恢复默认时长").click()
+        slider = self.page.get_by_role("slider", name="专注时长")
+        expect(slider).to_be_focused()
+        expect(slider).to_be_in_viewport(ratio=1)
+        self.page.keyboard.press("ArrowRight")
+        self.check("26:00", 0)
+
+    def test_remote_reset_respects_scrolling_away_from_a_focused_action(self):
+        defaults, other = self.focus_defaults_in_short_window()
+        self.page.evaluate("window.scrollTo(0, 0)")
+        expect(defaults).not_to_be_in_viewport()
+        other.get_by_role("button", name="恢复默认时长").click()
+        expect(self.page.get_by_role("slider", name="专注时长")).to_be_focused()
+        self.assertEqual(self.page.evaluate("window.scrollY"), 0)
+        self.check("25:00", 0)
+
     def test_pause_keeps_subsecond_remainder(self):
         self.click("开始")
         self.clock.run_for(1_750)
