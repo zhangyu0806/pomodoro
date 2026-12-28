@@ -411,11 +411,16 @@ export function useTimer() {
     };
   }, [deadline, runId, readClock, sync, pageOnly]);
 
+  // Track the completed round so that editing next-round settings keeps
+  // the original reminder and its wait time.
+  const completedRun = remainingMs === 0 ? timer.completedRun : undefined;
   const isCurrent = useCallback(() => {
     const raw = readStorage(KEY);
-    return raw === undefined || raw === snapshot;
-  }, [snapshot]);
-  const announce = useCompletionNotice(remainingMs === 0 ? timer.completedRun : undefined, saveStatus, isCurrent);
+    if (raw === undefined) return true;
+    const saved = raw && rawSession(raw)?.timer;
+    return !!saved && saved.deadline === null && saved.remainingMs === 0 && saved.completedRun === completedRun;
+  }, [completedRun]);
+  const announce = useCompletionNotice(completedRun, saveStatus, isCurrent);
 
   return {
     mode, totals, running, paused, durations, switchMode, toggleTimer, setDuration, resetDurations, saveStatus, announce,

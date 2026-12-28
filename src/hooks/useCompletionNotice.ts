@@ -38,35 +38,40 @@ function claim(name: string, id: string, take: (alreadyTaken: boolean) => boolea
 
 function claimWhileVisible(
   id: string, signal: AbortSignal, ready: () => boolean,
-  take: (alreadyTaken: boolean) => boolean, defer: () => void,
+  take: (alreadyTaken: boolean) => boolean,
 ) {
   // Elect a last resort before waiting. When several windows wake together
   // their overdue timers can run before any asynchronous storage responses.
   const slot = `${ANNOUNCED}:pending`;
-  const prefix = id + "/";
-  const ticket = prefix + WINDOW_ID;
+  const ticket = id + "/" + WINDOW_ID;
   const waiting = new AbortController();
   const options = { signal: waiting.signal };
-  let alternate: string | undefined;
   let nominated = false;
+  let standby = false;
   const ownsSlot = () => readStorage(slot) === ticket;
-  function remember(other?: string | null) {
-    if (other?.startsWith(prefix) && other !== ticket) alternate = other;
-  }
   // Refocusing must update the nomination even while the open is pending.
   function reclaim() {
-    const last = readStorage(slot);
-    remember(last);
-    nominated = last === ticket || writeStorage(slot, ticket);
+    if (waiting.signal.aborted) return;
+    nominated = ownsSlot() || writeStorage(slot, ticket);
+    if (standby && nominated) {
+      // Other waiting pages can wake on the same release. Let their writes
+      // settle before checking which foreground window got the ticket.
+      window.clearTimeout(timeout);
+      timeout = window.setTimeout(recheck, 80);
+    }
   }
   function leave() {
-    if (ownsSlot()) writeStorage(slot, alternate ?? "");
+    // A previous nominee may already be hidden. Only a page that is still
+    // in the foreground should pick up the released ticket.
+    if (ownsSlot()) writeStorage(slot, "");
   }
-  // Another window may still have focus when the last nominee leaves.
   function handoff(event: StorageEvent) {
-    if (event.key !== slot) return;
-    remember(event.newValue);
-    if (event.newValue === "" && ready() && readStorage(slot) === "") reclaim();
+    if (event.key === ANNOUNCED && event.newValue === id) return cancel();
+    if (event.key === slot && event.newValue === "" && ready() && readStorage(slot) === "") reclaim();
+  }
+  function recheck() {
+    if (!ready() || ownsSlot()) return finish(false);
+    if (readStorage(slot) === "") reclaim();
   }
   window.addEventListener("blur", leave, options);
   window.addEventListener("pagehide", leave, options);
@@ -87,6 +92,7 @@ function claimWhileVisible(
 
   function fallback() {
     if (waiting.signal.aborted) return;
+    window.clearTimeout(timeout);
     if (!ready()) return finish(false);
     if (!nominated) {
       // Without a shared ticket use a second transaction for coordination.
@@ -97,8 +103,11 @@ function claimWhileVisible(
     // A queued upgrade may never dispatch a blocked event. Only the
     // nominee can speak now. Don't race it against another database.
     if (ownsSlot()) return finish(false);
-    cancel();
-    defer();
+    // The nominee may leave before its own timeout. Keep listening for a
+    // handoff even if this window never loses focus in the meantime.
+    standby = true;
+    // File windows can share the save without receiving storage events.
+    timeout = window.setTimeout(recheck, 850);
   }
   let timeout = window.setTimeout(() => {
     if (!ready()) return finish(false);
@@ -106,7 +115,10 @@ function claimWhileVisible(
     // Serialize the final check where Web Locks are available.
     try {
       if (nominated && navigator.locks) {
-        void navigator.locks.request(ANNOUNCED, { signal: waiting.signal }, () => finish(false)).catch(fallback);
+        // A suspended window can hold the lock too. Bound this wait and
+        // abort the queued request when the ticket holder takes over.
+        timeout = window.setTimeout(fallback, 1000);
+        void navigator.locks.request(ANNOUNCED, options, fallback).catch(fallback);
         return;
       }
     } catch {
@@ -158,7 +170,7 @@ export function useCompletionNotice(id: string | undefined, status: SaveStatus, 
     const check = () => {
       if (!ready()) return;
       if (reclaim) return reclaim();
-      if (shared) reclaim = claimWhileVisible(id, signal, ready, take, () => { reclaim = undefined; });
+      if (shared) reclaim = claimWhileVisible(id, signal, ready, take);
       else take(false);
     };
     window.addEventListener("focus", check, { signal });

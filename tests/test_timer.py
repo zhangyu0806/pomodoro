@@ -650,6 +650,152 @@ class TimerTest(BrowserTest):
         self.assertEqual(other.evaluate("notices"), [])
         self.check_today(1, 1)
 
+    def test_reminder_returns_to_a_waiting_foreground_window_after_its_timeout(self):
+        self.check_reminder_handoff()
+
+    def test_window_leaving_last_does_not_return_the_notice_to_a_hidden_window(self):
+        self.check_reminder_handoff(third=True)
+
+    def test_waiting_window_rechecks_a_missed_handoff_without_another_focus_event(self):
+        self.check_reminder_handoff(miss_storage=True)
+
+    def check_reminder_handoff(self, third=False, miss_storage=False):
+        self.hold_notice_database()
+        self.hold_notice_database(retry=True)
+        self.click("开始")
+        pages = [self.page]
+        for _ in range(2 if third else 1):
+            other = self.page.context.new_page()
+            other.goto(BASE)
+            pages.append(other)
+        for page in pages:
+            self.watch_completion(page)
+            page.evaluate("""() => {
+                Object.defineProperty(navigator, 'locks', { value: undefined });
+                attend(false, false);
+            }""")
+        self.clock.fast_forward(60_000)
+        for page in pages:
+            expect(page.get_by_role("status")).to_have_text("专注已完成")
+        if miss_storage:
+            self.page.evaluate("addEventListener('storage', e => e.stopImmediatePropagation(), true)")
+        self.page.evaluate("attend(true, true)")
+        self.clock.run_for(520)
+        pages[1].evaluate("attend(true, true)")
+        if third:
+            self.clock.run_for(150)
+            pages[2].evaluate("attend(true, true)")
+            self.clock.run_for(170)
+            pages[1].evaluate("attend(false, false)")
+            self.clock.run_for(370)
+        else:
+            self.clock.run_for(690)
+        self.assertEqual(self.page.evaluate("notices"), [])
+        pages[-1].evaluate("attend(false, false)")
+        self.clock.run_for(1_790)
+        expect(self.page.locator('[aria-live=polite]').filter(has_text="专注已完成")).to_have_count(1)
+        self.clock.run_for(12_000)
+        self.page.evaluate("releaseNoticeRetry(); releaseNotice()")
+        self.page.wait_for_function("window.released && window.releasedRetry")
+        for page in pages[1:]:
+            page.evaluate("attend(true, true)")
+        self.clock.run_for(3_000)
+        self.assertEqual(self.page.evaluate("notices"), ["专注已完成。可以开始短休。"])
+        for page in pages[1:]:
+            self.assertEqual(page.evaluate("notices"), [])
+        self.check_today(1, 1)
+
+    def test_lock_holders_do_not_both_speak_before_the_announcement_write_propagates(self):
+        self.hold_notice_database()
+        self.click("开始")
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        pages = (self.page, other)
+        for page in pages:
+            self.watch_completion(page)
+            page.evaluate("""() => {
+                // The browser grants the lock before the previous window's
+                // last write reaches this process. Both saw the nominations.
+                const get = Storage.prototype.getItem;
+                Storage.prototype.getItem = function(key) {
+                    if (key === 'pomodoro:announced' && !window.synced) return null;
+                    return get.call(this, key);
+                };
+                Object.defineProperty(navigator, 'locks', { value: {
+                    request: async (name, options, acquired) => acquired()
+                } });
+                attend(false, false);
+            }""")
+        self.clock.fast_forward(60_000)
+        for page in pages:
+            expect(page.get_by_role("status")).to_have_text("专注已完成")
+            page.evaluate("attend(true, true)")
+            self.clock.run_for(50)
+        self.clock.run_for(2_900)
+        for page in pages:
+            page.evaluate("window.synced = true")
+        self.page.evaluate("releaseNotice()")
+        self.page.wait_for_function("window.released")
+        self.clock.run_for(2_000)
+        self.assertEqual(sum((page.evaluate("notices") for page in pages), []), ["专注已完成。可以开始短休。"])
+        self.check_today(1, 1)
+
+    def test_editing_next_duration_does_not_keep_restarting_a_blocked_notice(self):
+        self.hold_notice_database()
+        self.hold_notice_database(retry=True)
+        self.watch_completion(self.page)
+        self.page.evaluate("""() => {
+            Object.defineProperty(navigator, 'locks', { value: undefined });
+            attend(true, true);
+        }""")
+        self.click("开始")
+        self.clock.fast_forward(60_000)
+        expect(self.page.get_by_role("status")).to_have_text("专注已完成")
+        slider = self.page.get_by_role("slider", name="短休时长")
+        for _ in range(5):
+            self.clock.run_for(450)
+            slider.press("ArrowRight")
+        self.clock.run_for(750)
+        self.assertEqual(self.page.evaluate("notices"), ["专注已完成。可以开始短休。"])
+        expect(slider).to_have_value("10")
+        self.page.evaluate("releaseNoticeRetry(); releaseNotice()")
+        self.page.wait_for_function("window.released && window.releasedRetry")
+        self.clock.run_for(12_000)
+        self.assertEqual(len(self.page.evaluate("notices")), 1)
+        self.check_today(1, 1)
+
+    def test_a_stalled_browser_lock_cannot_hold_the_last_notice_indefinitely(self):
+        self.hold_notice_database()
+        self.hold_notice_database(retry=True)
+        self.watch_completion(self.page)
+        self.page.evaluate("""() => {
+            attend(true, true);
+            Object.defineProperty(navigator, 'locks', { value: {
+                request(name, { signal }) {
+                    window.waitingForLock = name;
+                    return new Promise((_, reject) => {
+                        signal.addEventListener('abort', () => {
+                            window.waitingForLock = null;
+                            reject(signal.reason);
+                        });
+                    });
+                }
+            } });
+        }""")
+        self.click("开始")
+        self.clock.fast_forward(60_000)
+        expect(self.page.get_by_role("status")).to_have_text("专注已完成")
+        self.clock.run_for(1_200)
+        self.assertEqual(self.page.evaluate("window.waitingForLock"), "pomodoro:announced")
+        self.clock.run_for(1_800)
+        self.assertIsNone(self.page.evaluate("window.waitingForLock"))
+        expect(self.page.locator('[aria-live=polite]').filter(has_text="专注已完成")).to_have_count(1)
+        self.page.evaluate("releaseNoticeRetry(); releaseNotice()")
+        self.page.wait_for_function("window.released && window.releasedRetry")
+        self.clock.run_for(3_000)
+        self.assertEqual(self.page.evaluate("notices"), ["专注已完成。可以开始短休。"])
+        self.check_today(1, 1)
+
     def test_waiting_database_does_not_delay_an_offscreen_notice_or_replay_after_release(self):
         self.hold_notice_database()
         self.page.set_viewport_size({"width": 375, "height": 667})
