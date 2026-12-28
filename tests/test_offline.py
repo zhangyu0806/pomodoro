@@ -614,6 +614,9 @@ class OfflineTest(unittest.TestCase):
         self.wait_for_async_check(self.page, "navigator.serviceWorker.ready.then(r => !!r.waiting)")
         self.assertFalse(self.page.evaluate(
             "async name => !!await caches.match('index.html', {cacheName: name})", old))
+        self.page.locator("summary").click()
+        expect(self.page.get_by_text("离线缓存尚未就绪", exact=False)).to_be_visible()
+        expect(self.page.get_by_text("新版已下载", exact=False)).to_be_visible()
         self.check_offline_upgrade()
 
     def test_script_outage_after_eviction_preserves_running_timer_and_retries(self):
@@ -744,6 +747,9 @@ class OfflineTest(unittest.TestCase):
         }""")
         self.page.wait_for_function("['installed', 'redundant'].includes(window.upgrade)")
         self.assertEqual(self.page.evaluate("window.upgrade"), "redundant")
+        self.page.locator("summary").click()
+        expect(self.page.get_by_text("离线缓存已就绪", exact=False)).to_be_visible()
+        expect(self.page.get_by_text("新版已下载", exact=False)).to_have_count(0)
         self.stop_site()
         self.page.reload()
         expect(self.page.get_by_role("timer")).to_have_text("25:00")
@@ -767,6 +773,55 @@ class OfflineTest(unittest.TestCase):
         self.wait_for_async_check(self.page, "navigator.serviceWorker.ready.then(r => !!r.waiting)")
         expect(self.page.locator("#next-build")).to_have_count(0)
         self.check_offline_upgrade()
+
+    def test_update_hint_waits_for_install_and_survives_reload_with_another_tab(self):
+        self.load()
+        self.page.get_by_role("button", name="开始", exact=True).click()
+        saved = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
+        other = self.context.new_page()
+        other.goto(self.base)
+        expect(other.get_by_role("status")).to_have_text("专注中")
+        self.page.locator("summary").click()
+        expect(self.page.get_by_text("离线缓存已就绪", exact=False)).to_be_visible()
+        hint = self.page.get_by_text("新版已下载", exact=False)
+        expect(hint).to_have_count(0)
+
+        self.site.style_requested = Event()
+        self.site.style_ready = Event()
+        self.addCleanup(self.site.style_ready.set)
+        self.site.slow_style = next(name for name in self.site.files if name.endswith(".css"))
+        self.publish_next_build()
+        # Firefox can resolve update() only after installation finishes.
+        # Hold the stylesheet until we actually observe the installing state.
+        self.page.evaluate("""navigator.serviceWorker.ready.then(r => {
+            window.updating = r.update().then(() => true);
+        })""")
+        self.assertTrue(self.site.style_requested.wait(timeout=5))
+        self.wait_for_async_check(self.page, """navigator.serviceWorker.ready.then(
+            r => r.installing?.state === 'installing' && !r.waiting)""")
+        expect(hint).to_have_count(0)
+        self.site.style_ready.set()
+        self.assertTrue(self.page.evaluate("window.updating"))
+        self.wait_for_async_check(self.page, "navigator.serviceWorker.ready.then(r => !!r.waiting)")
+        expect(hint).to_be_visible()
+        self.page.reload()
+        self.page.locator("summary").click()
+        expect(hint).to_contain_text("关闭所有番茄钟")
+        expect(self.page.locator("#next-build")).to_have_count(0)
+        expect(self.page.get_by_role("status")).to_have_text("专注中")
+        self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+
+    def test_registration_lookup_failure_does_not_hide_cache_status(self):
+        self.load()
+        errors = []
+        self.page.on("pageerror", lambda error: errors.append(str(error)))
+        self.page.evaluate("""() => {
+            navigator.serviceWorker.getRegistration = async () => {
+                throw new DOMException('blocked', 'SecurityError');
+            };
+        }""")
+        self.check_offline_status(True)
+        self.assertEqual(errors, [])
 
     def check_offline_upgrade(self):
         observer = self.context.new_page()

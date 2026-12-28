@@ -53,6 +53,7 @@ function PortableDownload({ integrity }: { integrity: string }) {
 function CacheStatus() {
   const integrity = document.documentElement.dataset.portableIntegrity;
   const [ready, setReady] = useState<boolean | null>(null);
+  const [waiting, setWaiting] = useState(false);
 
   useEffect(() => {
     let workers: ServiceWorkerContainer | undefined;
@@ -66,6 +67,32 @@ function CacheStatus() {
       return;
     }
 
+    const script = new URL("./sw.js", location.href).href;
+    let updates: AbortController | undefined;
+    async function watchUpdates(service: ServiceWorkerContainer, signal: AbortSignal) {
+      // The active cache and a fully installed replacement can coexist until
+      // the last tab closes. An installing worker may still fail its checks.
+      let registration: ServiceWorkerRegistration | undefined;
+      try {
+        registration = await service.getRegistration();
+      } catch {
+        // Registration details may be private even with a working cache.
+      }
+      if (signal.aborted) return;
+      if (registration?.scope !== new URL("./", location.href).href) {
+        setWaiting(false);
+        return;
+      }
+      const refresh = () => {
+        const next = registration.waiting;
+        setWaiting(next?.scriptURL === script && next.state === "installed");
+        registration.installing?.addEventListener("statechange", refresh, { signal });
+        next?.addEventListener("statechange", refresh, { signal });
+      };
+      registration.addEventListener("updatefound", refresh, { signal });
+      refresh();
+    }
+
     let port: MessagePort | undefined;
     let timeout: number;
     function stop() {
@@ -75,11 +102,15 @@ function CacheStatus() {
     }
     function check() {
       stop();
-      const worker = workers?.controller;
-      if (worker?.scriptURL !== new URL("./sw.js", location.href).href) {
+      updates?.abort();
+      if (workers?.controller?.scriptURL !== script) {
+        setWaiting(false);
         setReady(false);
         return;
       }
+      const worker = workers.controller;
+      updates = new AbortController();
+      void watchUpdates(workers, updates.signal);
       // Ask the controlling version. A newer cache may still be waiting for old tabs.
       const { port1, port2 } = new MessageChannel();
       port = port1;
@@ -102,6 +133,7 @@ function CacheStatus() {
     window.addEventListener("offline", check);
     return () => {
       stop();
+      updates?.abort();
       workers.removeEventListener("controllerchange", check);
       document.removeEventListener("visibilitychange", check);
       window.removeEventListener("offline", check);
@@ -112,7 +144,11 @@ function CacheStatus() {
     <p className="mt-2 text-[var(--color-text-muted)]" aria-live="polite">
       {ready === null ? "正在检查离线缓存…" : ready
         ? "离线缓存已就绪，可在此浏览器离线打开。"
+        : waiting ? "当前版本的离线缓存尚未就绪。"
         : "离线缓存尚未就绪，请联网后刷新。"}
+      {waiting && (
+        <span className="block mt-2">新版已下载。请先导出未保存的进度，关闭所有番茄钟网页和应用窗口后再打开。</span>
+      )}
       {ready === false && integrity && <PortableDownload integrity={integrity} />}
     </p>
   );
