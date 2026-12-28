@@ -4,15 +4,28 @@ import { CompletionReturn } from "./components/CompletionReturn";
 import { FocusHistory } from "./components/FocusHistory";
 import { LocalBackup } from "./components/LocalBackup";
 import { MinuteInput } from "./components/MinuteInput";
+import { dayKey } from "./history";
 import { useFocusFallback } from "./hooks/useFocusFallback";
 import { usePreset } from "./hooks/usePreset";
 import { useTimer } from "./hooks/useTimer";
 import { formatTime, MODES, MODE_NAMES, type Mode } from "./session";
 
+function FinishTime({ deadline, today }: { deadline: number; today: string }) {
+  const end = new Date(deadline);
+  const hours = String(end.getHours()).padStart(2, "0");
+  const minutes = String(end.getMinutes()).padStart(2, "0");
+  return (
+    <time id="finish-time" dateTime={end.toISOString()}
+      className="type-label [--tracking-wide:var(--tracking-normal)] tabular-nums text-[var(--color-text-muted)] mb-1 narrow:mb-0">
+      {dayKey(end) === today ? "" : "明天"}约 {hours}:{minutes} 结束
+    </time>
+  );
+}
+
 export default function App() {
   const { toggleTheme, theme, syncPreferences } = usePreset();
   const primaryAction = useRef<HTMLButtonElement>(null);
-  const timerDisplay = useRef<HTMLSpanElement>(null);
+  const timerDisplay = useRef<HTMLDivElement>(null);
   const statusLabel = useRef<HTMLSpanElement>(null);
   const focusDuration = useRef<HTMLInputElement>(null);
   const replayButton = useFocusFallback(primaryAction);
@@ -30,6 +43,7 @@ export default function App() {
     : running ? `${name}中` : paused ? `${name}已暂停` : name;
   const action = running ? "暂停" : paused ? "继续" : finished ? `开始${MODE_NAMES[nextMode]}` : "开始";
   const title = finished ? status : `${time} ${status}`;
+  const finishHint = running ? "finish-time" : undefined;
   const durationHint = (m: Mode) => mode === m && durationChanged ? "next-duration" : undefined;
 
   // Space and pointer clicks activate on release. Keep focus on the same
@@ -76,6 +90,8 @@ export default function App() {
       const bounds = display.getBoundingClientRect();
       if (bounds.top < 0 || bounds.bottom > window.innerHeight) {
         display.scrollIntoView({ block: "center" });
+        // On a short screen, centering the clock can hide the Pause button.
+        primaryAction.current?.scrollIntoView({ block: "nearest" });
       }
     }
   }
@@ -141,11 +157,13 @@ export default function App() {
             background: `conic-gradient(var(--color-accent) ${progress * 360}deg, var(--color-surface-raised, var(--color-border)) 0deg)`,
           }}
         >
-          <div className="grid content-center place-items-center size-[87.5%] rounded-[var(--radius-full)] bg-[var(--color-surface)]">
-            <span ref={timerDisplay} role="timer" aria-label={`${name}剩余时间`} aria-live="off" className="type-display tabular-nums">
+          <div ref={timerDisplay} className="grid content-center place-items-center size-[87.5%] rounded-[var(--radius-full)] bg-[var(--color-surface)]">
+            {deadline !== null && <FinishTime deadline={deadline} today={week[0].day} />}
+            <span role="timer" aria-label={`${name}剩余时间`} aria-describedby={finishHint}
+              aria-live="off" className="type-display tabular-nums">
               {time}
             </span>
-            <span ref={statusLabel} role="status" aria-live={finished ? "off" : "polite"} aria-atomic="true" className="type-label text-[var(--color-text-muted)] mt-1">
+            <span ref={statusLabel} role="status" aria-live={finished ? "off" : "polite"} aria-atomic="true" className="type-label text-[var(--color-text-muted)] mt-1 narrow:mt-0">
               {status}
             </span>
             <span aria-live="polite" aria-atomic="true" className="sr-only">
@@ -155,7 +173,7 @@ export default function App() {
         </div>
 
         <div {...timerControls} className="flex flex-wrap justify-center gap-3 mb-4 compact:mb-0 narrow:[&>button]:px-2">
-          <Button ref={primaryAction} variant="cta" onClick={() => handleTimer()}>
+          <Button ref={primaryAction} variant="cta" className="scroll-my-2" aria-describedby={finishHint} onClick={() => handleTimer()}>
             {action}
           </Button>
           {finished && (

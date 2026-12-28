@@ -413,6 +413,70 @@ class TimerTest(BrowserTest):
         dates = page.locator("#focus-history time").evaluate_all("els => els.map(el => el.dateTime)")
         self.assertEqual(dates, [f"2026-03-{day:02}" for day in range(9, 2, -1)])
 
+    def test_local_finish_time_tracks_midnight_pause_and_the_current_round(self):
+        self.clock.set_system_time(datetime(2026, 12, 31, 15, 59, 30, tzinfo=timezone.utc))
+        timer = self.page.get_by_role("timer")
+        finish = self.page.locator("#finish-time")
+        expect(finish).to_have_count(0)
+        self.click("开始")
+        expect(finish).to_have_text("明天约 00:00 结束")
+        expect(finish).to_have_attribute("datetime", "2026-12-31T16:00:30.000Z")
+        expect(timer).to_have_accessible_description("明天约 00:00 结束")
+        expect(self.page.get_by_role("button", name="暂停")).to_have_accessible_description("明天约 00:00 结束")
+        self.page.get_by_role("slider").first.press("End")
+        expect(finish).to_have_text("明天约 00:00 结束")
+        self.page.reload()
+        expect(finish).to_have_text("明天约 00:00 结束")
+        self.clock.fast_forward(30_000)
+        expect(finish).to_have_text("约 00:00 结束")
+        self.click("暂停")
+        expect(finish).to_have_count(0)
+        expect(timer).to_have_accessible_description("")
+        self.clock.fast_forward(100_000)
+        self.click("继续")
+        expect(finish).to_have_text("约 00:02 结束")
+        self.clock.fast_forward(30_000)
+        self.check_today(1, 1)
+        expect(finish).to_have_count(0)
+        self.click("开始短休")
+        expect(finish).to_have_text("约 00:07 结束")
+        self.click("重置")
+        expect(finish).to_have_count(0)
+
+    def test_finish_time_uses_the_corrected_deadline_after_rollback(self):
+        self.click("开始")
+        expect(self.page.locator("#finish-time")).to_have_text("约 08:01 结束")
+        self.clock.fast_forward(12_789)
+        self.rewind_clock()
+        self.page.evaluate("dispatchEvent(new Event('focus'))")
+        self.check("00:48", 0)
+        expect(self.page.locator("#finish-time")).to_have_text("约 08:00 结束")
+        self.page.reload()
+        expect(self.page.locator("#finish-time")).to_have_attribute("datetime", "2026-01-01T00:00:31.000Z")
+        self.clock.fast_forward(47_211)
+        self.check("00:00", 1)
+        expect(self.page.locator("#finish-time")).to_have_count(0)
+
+    def test_finish_time_fits_the_ring_with_large_text_and_short_windows(self):
+        self.clock.set_system_time(datetime(2026, 1, 1, 15, 59, 30, tzinfo=timezone.utc))
+        self.click("开始")
+        finish = self.page.locator("#finish-time")
+        for width, height, size in ((320, 568, 200), (480, 260, 100), (568, 320, 100), (640, 360, 125)):
+            self.page.set_viewport_size({"width": width, "height": height})
+            self.page.evaluate("s => document.documentElement.style.fontSize = s + '%'", size)
+            self.page.evaluate("window.scrollTo(0, 0)")
+            expect(finish).to_be_in_viewport(ratio=1)
+            inside = finish.evaluate("""node => {
+                const face = node.parentElement.getBoundingClientRect();
+                const text = node.getBoundingClientRect();
+                const timer = node.parentElement.querySelector('[role=timer]').getBoundingClientRect();
+                const radius = face.width / 2;
+                const dy = face.top + radius - text.top;
+                return text.bottom <= timer.top && [text.left, text.right].every(x =>
+                    Math.hypot(x - face.left - radius, dy) <= radius);
+            }""")
+            self.assertTrue(inside, (width, height, size))
+
     def test_title_and_live_status_follow_transitions_only(self):
         status = self.page.get_by_role("status")
         expect(status).to_have_text("专注", timeout=1000)
@@ -734,6 +798,23 @@ class TimerTest(BrowserTest):
         self.page.set_viewport_size({"width": 320, "height": 568})
         self.check("05:00", 1)
         expect(self.page.get_by_role("button", name="暂停")).to_be_in_viewport(ratio=1)
+
+    def test_short_window_start_keeps_time_and_focused_pause_in_view(self):
+        for width, height, size in ((480, 260, 100), (640, 360, 125)):
+            self.page.set_viewport_size({"width": width, "height": height})
+            self.page.evaluate("s => document.documentElement.style.fontSize = s + '%'", size)
+            for action in ("开始", "继续"):
+                self.page.evaluate("window.scrollTo(0, 0)")
+                button = self.page.get_by_role("button", name=action, exact=True)
+                button.focus()
+                button.press("Space")
+                pause = self.page.get_by_role("button", name="暂停")
+                expect(pause).to_be_focused()
+                expect(pause).to_be_in_viewport(ratio=1)
+                expect(self.page.get_by_role("timer")).to_be_in_viewport(ratio=1)
+                expect(self.page.locator("#finish-time")).to_be_in_viewport(ratio=1)
+                pause.press("Space")
+            self.click("重置")
 
     def test_start_from_settings_reveals_the_timer_before_and_after_rotation(self):
         self.page.set_viewport_size({"width": 320, "height": 568})
