@@ -217,16 +217,16 @@ export function useTimer() {
   }, [snapshot, sync, pageOnly]);
 
   const checkFileSession = useCallback(() => {
-    // Retry a pause or settings for a known run only when the shared save
-    // actually changed. Never retry failed writes on every interval.
+    // A failed completion can already have been settled elsewhere. Check
+    // for the next round, without retrying failed writes on every interval.
     if (pageOnly) return;
-    if (pending.current) {
+    if (pending.current && !completedRun) {
       const previous = stored.current;
       if (!previous || (!paused && (!runId || rawSession(previous)?.timer?.runId !== runId))) return;
     }
     const raw = readStorage(KEY);
     if (raw !== undefined && raw !== stored.current) receive();
-  }, [receive, pageOnly, paused, runId]);
+  }, [receive, pageOnly, paused, runId, completedRun]);
 
   // A user action may arrive before the first timer callback after sleep.
   // Settle the original round before editing settings or exporting a copy.
@@ -441,9 +441,20 @@ export function useTimer() {
   const isCurrent = useCallback(() => {
     const raw = readStorage(KEY);
     if (raw === undefined) return true;
+    const previous = stored.current;
+    if (raw !== previous) {
+      // A claim can outlast a missed storage event. Check the latest round
+      // now, then bring the UI up to date outside the notice's layout effect.
+      queueMicrotask(() => {
+        if (stored.current === previous) receive();
+      });
+      return settle(readSession(raw, readStorage(CHECKPOINT))).timer.completedRun === completedRun;
+    }
+    // A quota failure can leave the original deadline in the shared save.
+    if (pending.current) return true;
     const saved = raw && rawSession(raw)?.timer;
     return !!saved && saved.deadline === null && saved.remainingMs === 0 && saved.completedRun === completedRun;
-  }, [completedRun]);
+  }, [completedRun, receive]);
   const announce = useCompletionNotice(completedRun, saveStatus, isCurrent);
 
   return {

@@ -927,6 +927,55 @@ class TimerTest(BrowserTest):
         self.assertEqual(self.page.evaluate("notices"), [])
         self.check("04:58", 1)
 
+    def test_failed_completion_cannot_announce_over_a_new_break_after_missed_events(self):
+        self.check_failed_completion_notice(next_round=True)
+
+    def test_failed_completion_still_announces_after_another_page_saved_the_same_round(self):
+        self.check_failed_completion_notice(next_round=False)
+
+    def check_failed_completion_notice(self, next_round):
+        self.hold_notice_database()
+        self.hold_notice_database(retry=True)
+        self.watch_completion(self.page)
+        self.page.evaluate("attend(true, true)")
+        self.click("开始")
+        self.page.evaluate("""() => {
+            for (const event of ['storage', 'focus', 'visibilitychange', 'pageshow']) {
+                addEventListener(event, e => e.stopImmediatePropagation(), true);
+            }
+            const put = Storage.prototype.setItem;
+            Storage.prototype.setItem = function(k, v) {
+                if (k === 'pomodoro:v1') throw new DOMException('full', 'QuotaExceededError');
+                put.call(this, k, v);
+            };
+        }""")
+        self.clock.fast_forward(60_000)
+        self.check_today(1, 1)
+        expect(self.page.get_by_role("note")).to_be_visible()
+        self.assertEqual(self.page.evaluate("notices"), [])
+        other = self.page.context.new_page()
+        other.add_init_script("document.hasFocus = () => false")
+        other.goto(BASE)
+        expect(other.get_by_role("status")).to_have_text("专注已完成")
+        if next_round:
+            other.get_by_role("button", name="开始短休").click()
+            expect(other.get_by_role("status")).to_have_text("短休中")
+        else:
+            other.get_by_role("slider", name="长休时长").press("ArrowRight")
+        self.clock.run_for(3_000)
+        expected = [] if next_round else ["专注已完成。可以开始短休。"]
+        self.assertEqual(self.page.evaluate("notices"), expected)
+        expect(self.page.get_by_role("status")).to_have_text("短休中" if next_round else "专注已完成")
+        if not next_round:
+            expect(self.page.get_by_role("slider", name="长休时长")).to_have_value("16")
+        self.page.evaluate("releaseNotice(); releaseNoticeRetry()")
+        self.page.wait_for_function("window.released && window.releasedRetry")
+        self.clock.run_for(12_000)
+        self.assertEqual(self.page.evaluate("notices"), expected)
+        self.check_today(1, 1)
+        self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"),
+                         other.evaluate("localStorage.getItem('pomodoro:v1')"))
+
     def test_one_of_three_windows_can_leave_while_reminders_are_waiting(self):
         self.hold_notice_database()
         self.click("开始")

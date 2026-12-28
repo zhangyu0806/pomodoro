@@ -143,6 +143,25 @@ class StandaloneTest(unittest.TestCase):
             self.assertEqual(shared["durations"]["short"], 7)
             self.assertEqual(shared["timer"]["remainingMs"], 1_487_211)
 
+    def test_visible_file_checks_the_next_round_after_a_failed_completion(self):
+        with self.file_with_pending_writes() as (page, other):
+            other.close()
+            page.clock.fast_forward(25 * 60_000 - 12_789)
+            expect(page.get_by_role("status")).to_have_text("专注已完成")
+            expect(page.get_by_role("note")).to_be_visible()
+            attempts = page.evaluate("attempts")
+            page.clock.run_for(8_500)
+            self.assertEqual(page.evaluate("attempts"), attempts)
+            fresh = page.context.new_page()
+            fresh.goto(page.url)
+            fresh.get_by_role("button", name="开始短休").click()
+            expect(fresh.get_by_role("status")).to_have_text("短休中")
+            page.clock.run_for(4_200)
+            expect(page.get_by_role("status")).to_have_text("短休中")
+            expect(page.get_by_text("累计 1 轮", exact=True)).to_be_visible()
+            self.assertEqual(page.evaluate("localStorage.getItem('pomodoro:v1')"),
+                             fresh.evaluate("localStorage.getItem('pomodoro:v1')"))
+
     def test_visible_file_merges_running_edits_without_repeated_write_attempts(self):
         with self.file_with_pending_writes() as (page, other):
             short = page.get_by_role("slider", name="短休时长")

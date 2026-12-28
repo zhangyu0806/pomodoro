@@ -191,7 +191,7 @@ export function useCompletionNotice(id: string | undefined, status: SaveStatus, 
   useLayoutEffect(() => {
     if (!id || typeof id !== "string") return;
     const shared = status !== "temporary";
-    const current = () => status !== "saved" || isCurrent();
+    const current = () => !shared || isCurrent();
     // A local-only announcement may have preceded a successful save.
     if (shared && current()) {
       const last = readStorage(ANNOUNCED);
