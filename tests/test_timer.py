@@ -1800,6 +1800,24 @@ class TimerTest(BrowserTest):
             };
         }""")
 
+    def test_keyboard_pause_announces_storage_failure_even_with_backup_closed(self):
+        self.click("开始")
+        self.clock.fast_forward(12_789)
+        live = self.page.evaluate_handle("Array.from(document.querySelectorAll('[aria-live=polite]'))")
+        self.block_timer_writes()
+        self.page.get_by_role("button", name="暂停").press("Space")
+        expect(self.page.get_by_role("status")).to_have_text("专注已暂停")
+        warning = self.page.get_by_role("note")
+        expect(warning).to_contain_text("请导出备份")
+        region = self.page.locator("[aria-live=polite][aria-atomic=true]").filter(has=warning)
+        expect(region).to_have_count(1)
+        self.assertTrue(region.evaluate("(el, previous) => previous.includes(el)", live))
+        self.assertEqual(region.text_content(), warning.text_content())
+        self.page.evaluate("restoreWrites()")
+        expect(warning).to_have_count(0)
+        self.page.reload()
+        self.check("00:48", 0)
+
     def test_unsaved_pause_survives_other_tabs_setting_changes_and_retries(self):
         self.click("开始")
         other = self.page.context.new_page()

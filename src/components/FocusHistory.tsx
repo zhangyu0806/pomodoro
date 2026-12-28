@@ -38,12 +38,14 @@ export function FocusHistory({ days, rounds, saveStatus, onOpen }: Props) {
             <path d="M2 4l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" />
           </svg>
         </button>
-        {saveStatus !== "saved" && (
-          <p role="note" className="w-full text-center">
-            {saveStatus === "temporary" ? "进度仅在本页保留，不会同步。" : "本地存储不可用，进度可能未同步。"}
-            刷新或关闭前请导出备份。
-          </p>
-        )}
+        <div aria-live="polite" aria-atomic="true" className="w-full text-center empty:sr-only">
+          {saveStatus !== "saved" && (
+            <p role="note">
+              {saveStatus === "temporary" ? "进度仅在本页保留，不会同步。" : "本地存储不可用，进度可能未同步。"}
+              刷新或关闭前请导出备份。
+            </p>
+          )}
+        </div>
       </div>
       <section id="focus-history" hidden={!open} className="w-full compact:col-span-2 mb-section-sm">
         <table className="w-full type-body-sm tabular-nums">
