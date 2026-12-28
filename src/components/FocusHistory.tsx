@@ -21,7 +21,7 @@ export function FocusHistory({ days, rounds, saveStatus, onOpen }: Props) {
         "flex flex-wrap items-center justify-center gap-x-3 gap-y-1 compact:mb-r3 type-body-sm tabular-nums text-[var(--color-text-muted)] " +
         (open ? "mb-r3" : "mb-section-md")
       }>
-        <span>今日专注 {today.rounds} 轮 · {today.minutes} 分钟</span>
+        <span className="narrow:text-center narrow:text-balance">今日专注 {today.rounds} 轮 · {today.minutes} 分钟</span>
         <span>累计 {rounds} 轮</span>
         <button
           type="button"
@@ -51,7 +51,7 @@ export function FocusHistory({ days, rounds, saveStatus, onOpen }: Props) {
           <thead className="text-[var(--color-text-muted)]">
             <tr>
               <th scope="col" className="font-normal text-left pb-2">日期</th>
-              <th scope="col" className="font-normal text-right pb-2">轮数</th>
+              <th scope="col" className="font-normal text-right pb-2 whitespace-nowrap">轮数</th>
               <th scope="col" className="font-normal text-right pb-2">专注时长</th>
             </tr>
           </thead>
@@ -60,13 +60,13 @@ export function FocusHistory({ days, rounds, saveStatus, onOpen }: Props) {
               const [year, month, date] = day.split("-");
               return (
                 <tr key={day} className="border-t border-[var(--color-border)]">
-                  <th scope="row" className="font-normal text-left py-2">
+                  <th scope="row" className="font-normal text-left py-2 narrow:text-balance">
                     <time dateTime={`${year}-${month.padStart(2, "0")}-${date.padStart(2, "0")}`}>
                       {index === 0 ? "今天" : `${month}月${date}日`}
                     </time>
                   </th>
                   <td className="text-right">{rounds}</td>
-                  <td className="w-3/5 pl-4">
+                  <td className="w-3/5 pl-4 narrow:w-1/2 narrow:pl-0">
                     <div className="flex items-center gap-2">
                       <div aria-hidden="true" className="flex-1 h-1.5 rounded-[var(--radius-full)] bg-[var(--color-border)]">
                         <div className="h-full rounded-[var(--radius-full)] bg-[var(--color-accent)]"

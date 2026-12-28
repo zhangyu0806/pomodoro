@@ -6,9 +6,14 @@
 @source "../";
 @source "../../index.html";
 
+/* Use the page's actual font size when deciding what fits side by side. */
+@custom-variant narrow {
+  @container (width < 20rem) { @slot; }
+}
+
 @custom-variant compact {
-  @media (min-width: 34rem) and (max-height: 32rem) {
-    @slot;
+  @media (max-height: 32rem) {
+    @container (width >= 34rem) { @slot; }
   }
 }
 

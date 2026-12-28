@@ -32,7 +32,14 @@ export function MinuteInput({ label, minutes, onCommit }: Props) {
           const input = event.currentTarget;
           if (draft !== null && input.validity.valid && input.valueAsNumber !== minutes) {
             // A single tap can leave this field and export before React flushes the edit.
+            // Keep the pressed control under the pointer if the settings wrap on blur.
+            const pressed = document.querySelector("button:active, summary:active");
+            const top = pressed?.getBoundingClientRect().top;
             flushSync(() => onCommit(input.valueAsNumber));
+            if (pressed?.isConnected && top !== undefined) {
+              const shift = pressed.getBoundingClientRect().top - top;
+              if (shift) window.scrollBy({ top: shift, behavior: "instant" });
+            }
           }
           setDraft(null);
         }}

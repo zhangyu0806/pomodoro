@@ -98,6 +98,27 @@ class BackupTest(BrowserTest):
             self.click("选择备份")
         self.check("24:59", 0)
 
+    def test_large_text_edits_keep_backup_controls_under_the_pointer(self):
+        self.page.set_viewport_size({"width": 320, "height": 568})
+        self.page.evaluate("document.documentElement.style.fontSize = '32px'")
+        field = self.page.get_by_role("spinbutton", name="专注分钟数")
+        self.click("恢复默认时长")
+        self.click("开始")
+        self.clock.fast_forward(1_250)
+        field.fill("39")
+        self.open_backup()
+        expect(self.page.get_by_role("button", name="导出备份")).to_be_visible()
+        for minutes in (25, 39):
+            # Committing the field on blur removes or adds two lines above the button.
+            field.fill(str(minutes))
+            session = json.loads(self.download())["session"]
+            self.assertEqual(session["durations"]["focus"], minutes)
+            self.assertEqual(session["timer"]["remainingMs"], 25 * 60_000 - 1_250)
+        with self.page.expect_file_chooser():
+            field.fill("25")
+            self.click("选择备份")
+        self.check("24:59", 0)
+
     def test_export_sees_minutes_committed_by_blur_during_the_same_tap(self):
         self.open_backup()
         self.page.get_by_role("spinbutton", name="专注分钟数").fill("40")

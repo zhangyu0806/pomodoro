@@ -100,24 +100,24 @@ export default function App() {
   }, [checkFileSession, syncPreferences]);
 
   return (
-    <div className="min-h-screen bg-[var(--color-bg)] text-[var(--color-text)]">
-      <header className="flex items-center gap-3 px-6 py-4 border-b-[1.5px] border-[var(--color-border)]">
+    <div className="@container min-h-screen bg-[var(--color-bg)] text-[var(--color-text)]">
+      <header className="flex items-center gap-3 px-6 py-4 narrow:gap-2 narrow:px-2 narrow:py-1 border-b-[1.5px] border-[var(--color-border)]">
         <span className="type-h3">番茄钟</span>
-        <span className="type-label text-[var(--color-text-muted)]">FOCUS TIMER</span>
-        <Button variant="ghost" onClick={toggleTheme} className="ml-auto">
+        <span className="type-label text-[var(--color-text-muted)] narrow:hidden">FOCUS TIMER</span>
+        <Button variant="ghost" onClick={toggleTheme} className="ml-auto narrow:px-1.5 narrow:py-1">
           {theme === "light" ? "切到暗色" : "切到亮色"}
         </Button>
       </header>
 
-      <main className="max-w-[34rem] mx-auto px-6 py-section-md [@media(max-height:42rem)]:py-r3 flex flex-col items-center compact:grid compact:grid-cols-[12rem_1fr] compact:gap-x-r3 compact:justify-items-center">
-        <div {...timerControls} className="flex border-[1.5px] border-[var(--color-border)] rounded-[var(--radius-button)] overflow-hidden mb-8 [@media(min-height:36rem)]:mb-section-sm compact:mb-0">
+      <main className="max-w-[34rem] mx-auto px-6 narrow:px-2 py-section-md [@media(max-height:42rem)]:py-r3 narrow:py-r2 flex flex-col items-center compact:grid compact:grid-cols-[12rem_1fr] compact:gap-x-r3 compact:justify-items-center">
+        <div {...timerControls} className="flex border-[1.5px] border-[var(--color-border)] rounded-[var(--radius-button)] overflow-hidden mb-8 [@media(min-height:36rem)]:mb-section-sm narrow:mb-r2 compact:mb-0">
           {MODES.map((m) => (
             <button
               key={m}
               onClick={() => { if (mode !== m) switchMode(m); }}
               aria-pressed={mode === m}
               className={
-                "px-5 py-2 type-body-sm [transition:background-color_var(--duration-quick)_var(--ease-signature)] " +
+                "px-5 py-2 narrow:px-2 narrow:py-1 type-body-sm [transition:background-color_var(--duration-quick)_var(--ease-signature)] " +
                 (mode === m
                   ? "bg-[var(--color-accent)] text-[var(--color-accent-fg)]"
                   : "bg-transparent text-[var(--color-text-muted)] hover:text-[var(--color-text)]")
@@ -129,12 +129,12 @@ export default function App() {
         </div>
 
         <div
-          className="relative grid place-items-center size-64 rounded-[var(--radius-full)] mb-section-sm [@media(max-height:42rem)]:mb-r3 compact:row-[1/4] compact:col-start-1 compact:size-48 compact:[--text-4xl:var(--text-3xl)]"
+          className="relative grid place-items-center w-[clamp(10rem,46svh,16rem)] max-w-full aspect-square rounded-[var(--radius-full)] mb-section-sm [@media(max-height:42rem)]:mb-r3 narrow:mb-r2 compact:row-[1/4] compact:col-start-1 compact:w-48 compact:[--text-4xl:var(--text-3xl)]"
           style={{
             background: `conic-gradient(var(--color-accent) ${progress * 360}deg, var(--color-surface-raised, var(--color-border)) 0deg)`,
           }}
         >
-          <div className="grid content-center place-items-center size-56 compact:size-42 rounded-[var(--radius-full)] bg-[var(--color-surface)]">
+          <div className="grid content-center place-items-center size-[87.5%] rounded-[var(--radius-full)] bg-[var(--color-surface)]">
             <span ref={timerDisplay} role="timer" aria-label={`${name}剩余时间`} aria-live="off" className="type-display tabular-nums">
               {time}
             </span>
@@ -144,7 +144,7 @@ export default function App() {
           </div>
         </div>
 
-        <div {...timerControls} className="flex flex-wrap justify-center gap-3 mb-4 compact:mb-0">
+        <div {...timerControls} className="flex flex-wrap justify-center gap-3 mb-4 compact:mb-0 narrow:[&>button]:px-2">
           <Button ref={primaryAction} variant="cta" onClick={() => handleTimer()}>
             {action}
           </Button>
@@ -192,8 +192,8 @@ export default function App() {
 
         <div className="w-full compact:col-span-2 grid grid-cols-1 gap-4">
           {MODES.map((m) => (
-            <div key={m} className="flex items-center gap-3">
-              <label htmlFor={`duration-${m}`} className="type-body-sm w-10">{MODE_NAMES[m]}</label>
+            <div key={m} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <label htmlFor={`duration-${m}`} className="type-body-sm w-10 narrow:basis-full">{MODE_NAMES[m]}</label>
               <input
                 id={`duration-${m}`}
                 ref={m === "focus" ? focusDuration : undefined}

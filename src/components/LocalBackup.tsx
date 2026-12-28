@@ -220,8 +220,8 @@ export function LocalBackup({
           <div className="mt-3 grid gap-2">
             <p>{new Date(preview.backup.createdAt).toLocaleString("zh-CN")} · 累计 {incoming.timer.rounds} 轮</p>
             <p>
-              <span className="inline-block">今天 {stats.today.rounds} 轮 · {stats.today.minutes} 分钟，</span>
-              <span className="inline-block">近 7 天 {stats.rounds} 轮 · {stats.minutes} 分钟</span>
+              <span className="inline-block narrow:text-balance">今天 {stats.today.rounds} 轮 · {stats.today.minutes} 分钟，</span>
+              <span className="inline-block narrow:text-balance">近 7 天 {stats.rounds} 轮 · {stats.minutes} 分钟</span>
             </p>
             <p className="flex flex-wrap gap-x-1 max-[22rem]:justify-between">
               {MODES.map((mode, index) => (

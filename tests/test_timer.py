@@ -391,6 +391,50 @@ class TimerTest(BrowserTest):
             box = field.bounding_box()
             self.assertLessEqual(box["x"] + box["width"], 320)
 
+    def test_large_text_keeps_the_ring_and_duration_sliders_usable(self):
+        self.page.set_viewport_size({"width": 320, "height": 568})
+        self.click("开始")
+        self.clock.fast_forward(12_000)
+        self.click("暂停")
+        self.click("近 7 天")
+        self.page.locator("summary").click()
+        timer = self.page.get_by_role("timer")
+        for screen, height, size in ((640, 360, 20), (568, 320, 32), (320, 568, 24), (320, 568, 32)):
+            self.page.set_viewport_size({"width": screen, "height": height})
+            self.page.evaluate("size => document.documentElement.style.fontSize = size + 'px'", size)
+            self.page.evaluate("window.scrollTo(0, 0)")
+            self.check("00:48", 0)
+            if height >= 568:
+                expect(self.page.get_by_role("button", name="继续")).to_be_in_viewport(ratio=1)
+            self.assertGreaterEqual(timer.evaluate("el => parseFloat(getComputedStyle(el).fontSize)"), size * 2.5)
+            bounds = timer.evaluate("""el => {
+                const face = el.parentElement.getBoundingClientRect();
+                const ring = el.parentElement.parentElement.getBoundingClientRect();
+                const text = el.getBoundingClientRect();
+                return [ring.left, ring.right, ring.width, ring.height, text.left - face.left, face.right - text.right];
+            }""")
+            left, right, ring_width, ring_height, inset, space = bounds
+            self.assertGreaterEqual(left, 0)
+            self.assertLessEqual(right, screen)
+            self.assertAlmostEqual(ring_width, ring_height, delta=1)
+            self.assertGreaterEqual(min(inset, space), 0)
+            for slider in self.page.get_by_role("slider").all():
+                self.assertGreaterEqual(slider.bounding_box()["width"], 80)
+            for item in self.page.locator("button:visible, input:visible, table").all():
+                box = item.bounding_box()
+                self.assertGreaterEqual(box["x"], 0)
+                self.assertLessEqual(box["x"] + box["width"], screen)
+            self.assertEqual(self.page.evaluate("document.documentElement.scrollWidth"), screen)
+        slider = self.page.get_by_role("slider", name="专注时长")
+        slider.press("End")
+        expect(slider).to_have_value("60")
+        self.check("00:48", 0)
+        self.click("继续")
+        self.clock.fast_forward(48_000)
+        self.check_today(1, 1)
+        self.click("重来")
+        self.check("60:00", 1)
+
     def test_landscape_rotation_keeps_timer_and_actions_together(self):
         self.click("开始")
         self.clock.fast_forward(18_000)
