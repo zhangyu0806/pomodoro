@@ -2,6 +2,7 @@ import { restoreTotals } from "./history";
 import { advance, isPaused, MODES, validMinutes, validTimer, type Session } from "./session";
 
 const FORMAT = "pomodoro-backup-v1";
+export const MAX_BACKUP_BYTES = 16 * 1024;
 export type Backup = { format: typeof FORMAT; createdAt: number; session: Session };
 export type RestorePoint = { previous: Session; after: string };
 
@@ -24,8 +25,8 @@ export function createBackup({ durations, timer }: Session, createdAt = Date.now
 }
 
 // Reject a damaged file as a whole. Partial recovery is only for the browser's own save.
-export async function readBackup(file: File): Promise<Backup | null> {
-  if (file.size > 16 * 1024) return null;
+export async function readBackup(file: Blob): Promise<Backup | null> {
+  if (file.size > MAX_BACKUP_BYTES) return null;
   try {
     const { format, createdAt, session }: Backup = JSON.parse(await file.text());
     if (format !== FORMAT || !Number.isSafeInteger(createdAt) || createdAt <= 0 ||

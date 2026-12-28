@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { createBackup, readBackup, type Backup, type RestorePoint } from "../backup";
+import { createBackup, MAX_BACKUP_BYTES, readBackup, type Backup, type RestorePoint } from "../backup";
 import { downloadFile } from "../download";
 import { formatTime, MODE_NAMES, type Session } from "../session";
 import { Button } from "./Button";
@@ -12,34 +12,60 @@ interface Props {
   applyBackup: (next: Session, expected: string) => RestorePoint | null;
 }
 
-function download(session: Session) {
-  const backup = createBackup(session);
-  const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
-  downloadFile(blob, `pomodoro-${backup.createdAt}.json`);
-}
+type Transfer = { kind: "download" | "copy"; text: string } | { kind: "paste" };
+const textArea = "w-full min-w-0 p-2 type-mono bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[var(--radius-input)]";
 
 export function LocalBackup({ rounds, sessionForExport, snapshot, applyBackup }: Props) {
   const picker = useRef<HTMLInputElement>(null);
+  const exportButton = useRef<HTMLButtonElement>(null);
+  const pasteButton = useRef<HTMLButtonElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
   const chooseButton = useRef<HTMLButtonElement>(null);
   const selection = useRef(0);
   const [open, setOpen] = useState(false);
   const [preview, setPreview] = useState<{ backup: Backup; before: string } | null>(null);
   const [message, setMessage] = useState("");
   const [undo, setUndo] = useState<RestorePoint | null>(null);
+  const [transfer, setTransfer] = useState<Transfer | null>(null);
 
   // Only the importing tab holds the previous session. Never persist or export it.
   useEffect(() => {
     if (undo && snapshot !== undo.after) setUndo(null);
   }, [snapshot, undo]);
 
-  async function choose(file: File) {
+  function download() {
+    selection.current++;
+    setMessage("");
+    const backup = createBackup(sessionForExport());
+    const text = JSON.stringify(backup, null, 2);
+    // Browsers may silently block downloads. Offer the exact snapshot we tried to save.
+    try {
+      downloadFile(new Blob([text], { type: "application/json" }), `pomodoro-${backup.createdAt}.json`);
+      setTransfer({ kind: "download", text });
+    } catch {
+      setTransfer({ kind: "copy", text });
+    }
+  }
+
+  function closeTransfer() {
+    selection.current++;
+    (transfer?.kind === "paste" ? pasteButton : exportButton).current?.focus();
+    setTransfer(null);
+    setMessage("");
+  }
+
+  async function choose(file: Blob) {
     const request = ++selection.current;
     setPreview(null);
     setMessage("");
     const backup = await readBackup(file);
     if (request !== selection.current) return;
-    setMessage(backup ? "" : "无法读取这份备份，请选择完整的番茄钟 JSON 文件。");
-    if (backup) setPreview({ backup, before: snapshot });
+    setMessage(backup ? "" : "无法读取这份备份，请检查番茄钟 JSON 内容是否完整。");
+    if (backup) {
+      if (transfer?.kind === "paste") chooseButton.current?.focus();
+      setTransfer(null);
+      setPreview({ backup, before: snapshot });
+    }
   }
 
   function closePreview() {
@@ -71,7 +97,11 @@ export function LocalBackup({ rounds, sessionForExport, snapshot, applyBackup }:
     <details
       className="w-full compact:col-span-2 mt-r3 pt-r2 border-t border-[var(--color-border)] type-body-sm"
       onKeyDown={(event) => {
-        if (preview && event.key === "Escape") {
+        if (event.key !== "Escape") return;
+        if (transfer && transfer.kind !== "download") {
+          event.preventDefault();
+          closeTransfer();
+        } else if (preview) {
           event.preventDefault();
           closePreview();
         }
@@ -80,6 +110,7 @@ export function LocalBackup({ rounds, sessionForExport, snapshot, applyBackup }:
         setOpen(event.currentTarget.open);
         if (!event.currentTarget.open) {
           selection.current++;
+          setTransfer(null);
           setPreview(null);
           setMessage("");
         }
@@ -91,8 +122,19 @@ export function LocalBackup({ rounds, sessionForExport, snapshot, applyBackup }:
         文件保存在本机。导出时会保存剩余时间，原计时继续，恢复后保持暂停。
       </p>
       <div className="flex flex-wrap gap-2 mt-3">
-        <Button variant="ghost" onClick={() => download(sessionForExport())}>导出备份</Button>
+        <Button ref={exportButton} variant="ghost" onClick={download}>导出备份</Button>
         <Button ref={chooseButton} variant="ghost" onClick={() => picker.current?.click()}>选择备份</Button>
+        {!preview && (
+          <button ref={pasteButton} type="button" className="underline cursor-pointer" aria-expanded={transfer?.kind === "paste"}
+            onClick={() => {
+              if (transfer?.kind === "paste") return closeTransfer();
+              selection.current++;
+              setMessage("");
+              setTransfer({ kind: "paste" });
+            }}>
+            粘贴备份
+          </button>
+        )}
         <input
           hidden ref={picker} type="file" accept=".json,application/json" aria-label="备份文件"
           onChange={(event) => {
@@ -102,6 +144,31 @@ export function LocalBackup({ rounds, sessionForExport, snapshot, applyBackup }:
           }}
         />
       </div>
+      {transfer?.kind === "download" && (
+        <button type="button" className="mt-3 underline cursor-pointer"
+          onClick={() => setTransfer({ ...transfer, kind: "copy" })}>
+          下载未开始？查看备份内容
+        </button>
+      )}
+      {transfer?.kind === "copy" && (
+        <div className="mt-3 grid justify-items-start gap-2">
+          <p>复制本次导出的全部内容，在目标浏览器选择「粘贴备份」。计时变化后请重新导出。</p>
+          <textarea autoFocus readOnly rows={4} className={textArea} aria-label="备份内容" spellCheck={false}
+            onFocus={(event) => event.currentTarget.select()} value={transfer.text} />
+          <button type="button" className="underline cursor-pointer" onClick={closeTransfer}>收起备份内容</button>
+        </div>
+      )}
+      {transfer?.kind === "paste" && (
+        <div className="mt-3 grid justify-items-start gap-2">
+          {/* One extra character ensures a truncated oversized paste still fails validation. */}
+          <textarea ref={input} autoFocus rows={4} className={textArea} aria-label="粘贴备份内容"
+            spellCheck={false} autoComplete="off" autoCapitalize="none" autoCorrect="off"
+            maxLength={MAX_BACKUP_BYTES + 1} placeholder="在此粘贴完整的番茄钟 JSON 备份" />
+          <Button variant="ghost" onClick={() => {
+            if (input.current) void choose(new Blob([input.current.value]));
+          }}>预览备份</Button>
+        </div>
+      )}
       <div aria-live="polite">
         {message && <p className="mt-3">{message}</p>}
         {!preview && undo && undo.after === snapshot && (

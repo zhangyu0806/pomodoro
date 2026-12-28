@@ -63,6 +63,83 @@ class BackupTest(BrowserTest):
         self.check_today(1, 1)
         self.check("00:00", 2)
 
+    def test_text_backup_matches_the_download_and_requires_preview_and_confirmation(self):
+        self.click("开始")
+        self.clock.fast_forward(13_250)
+        self.open_backup()
+        raw = self.download()
+        self.clock.fast_forward(5_000)
+        self.click("下载未开始？查看备份内容")
+        text = self.page.get_by_role("textbox", name="备份内容", exact=True)
+        expect(text).to_be_editable(editable=False)
+        self.assertEqual(text.input_value(), raw.decode())
+        self.assertEqual(json.loads(text.input_value())["session"]["timer"]["remainingMs"], 46_750)
+        self.check("00:42", 0)
+        self.open_backup()
+        self.open_backup()
+        expect(text).to_have_count(0)
+        self.click("重置")
+        self.click("恢复默认时长")
+        self.click("粘贴备份")
+        paste = self.page.get_by_role("textbox", name="粘贴备份内容")
+        expect(paste).to_be_focused()
+        paste.fill(raw.decode())
+        self.click("预览备份")
+        expect(self.page.get_by_text("专注已暂停 · 00:47", exact=True)).to_be_visible()
+        self.check("25:00", 0)
+        self.click("确认恢复")
+        self.check("00:47", 0)
+        self.click("撤销恢复")
+        self.check("25:00", 0)
+
+    def test_blocked_download_offers_a_snapshot_without_clipboard_or_storage(self):
+        self.click("开始")
+        self.clock.fast_forward(10_500)
+        self.page.evaluate("""() => {
+            URL.createObjectURL = () => { throw new Error('download denied'); };
+            Storage.prototype.getItem = () => { throw new Error('storage denied'); };
+            Object.defineProperty(navigator, 'clipboard', {
+                get() { throw new Error('unexpected clipboard access'); }
+            });
+        }""")
+        self.click("暂停")
+        self.open_backup()
+        self.click("导出备份")
+        text = self.page.get_by_role("textbox", name="备份内容", exact=True)
+        expect(text).to_be_visible()
+        self.assertEqual(json.loads(text.input_value())["session"]["timer"]["remainingMs"], 49_500)
+        self.page.keyboard.press("Escape")
+        expect(text).to_have_count(0)
+        expect(self.page.get_by_role("button", name="导出备份")).to_be_focused()
+        self.check("00:50", 0)
+
+    def test_pasted_text_cannot_bypass_limits_or_conflict_checks(self):
+        self.open_backup()
+        raw = self.download().decode()
+        self.click("恢复默认时长")
+        self.click("粘贴备份")
+        paste = self.page.get_by_role("textbox", name="粘贴备份内容")
+        for invalid in ("{}", raw + " " * 16384):
+            paste.fill(invalid)
+            self.click("预览备份")
+            expect(self.page.get_by_text("无法读取这份备份", exact=False)).to_be_visible()
+            expect(self.page.get_by_role("button", name="确认恢复")).to_have_count(0)
+            self.check("25:00", 0)
+        paste.fill(raw)
+        self.page.keyboard.press("Escape")
+        expect(paste).to_have_count(0)
+        self.click("粘贴备份")
+        expect(paste).to_have_value("")
+        paste.fill(raw)
+        self.click("预览备份")
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        other.get_by_role("button", name="开始", exact=True).click()
+        self.click("确认恢复")
+        expect(self.page.get_by_text("未恢复备份", exact=False)).to_be_visible()
+        expect(self.page.get_by_role("status")).to_have_text("专注中")
+        self.check("25:00", 0)
+
     def test_damaged_or_oversized_backup_never_replaces_settings(self):
         self.open_backup()
         raw = self.download()
