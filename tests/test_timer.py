@@ -1653,7 +1653,7 @@ class TimerTest(BrowserTest):
         self.page.reload()
         self.check("00:55", 0)
 
-    def correct_clock_while_pause_is_unsaved(self):
+    def delay_unsaved_pause(self):
         self.page.add_init_script("""for (const name of ['storage', 'focus', 'visibilitychange', 'pageshow']) {
             window.addEventListener(name, e => { if (window.delayed) e.stopImmediatePropagation(); }, true);
         }""")
@@ -1670,10 +1670,14 @@ class TimerTest(BrowserTest):
         self.check("00:48", 0)
         expect(self.page.get_by_role("note")).to_be_visible()
         other.get_by_role("slider", name="短休时长").press("ArrowRight")
+        return other, original
+
+    def correct_clock_while_pause_is_unsaved(self):
+        other, original = self.delay_unsaved_pause()
         self.rewind_clock()
         other.evaluate("window.dispatchEvent(new Event('focus'))")
         expect(other.get_by_role("timer")).to_have_text("00:48")
-        corrected = other.evaluate(saved)
+        corrected = other.evaluate("JSON.parse(localStorage.getItem('pomodoro:v1')).timer")
         self.assertEqual(corrected["deadline"], original - 30_000)
         self.assertEqual(corrected["recoveredFrom"], original)
         return other
@@ -1720,6 +1724,47 @@ class TimerTest(BrowserTest):
         self.check("00:48", 0)
         expect(other.get_by_role("status")).to_have_text("专注已暂停")
         self.assertEqual(other.evaluate("JSON.parse(localStorage.getItem('pomodoro:v1')).timer.remainingMs"), 47_211)
+
+    def check_pause_after_old_deadline(self, other):
+        other.close()  # No window credited the round.
+        self.clock.fast_forward(61_000)
+        stored = "JSON.parse(localStorage.getItem('pomodoro:v1')).timer"
+        self.assertEqual(self.page.evaluate(stored)["rounds"], 0)
+        self.assertLess(self.page.evaluate(stored)["deadline"], self.page.evaluate("Date.now()"))
+        self.retry_unsaved_pause()
+        self.assertEqual(self.page.evaluate(stored)["remainingMs"], 47_211)
+        self.page.reload()
+        self.check("00:48", 0)
+        expect(self.page.get_by_role("status")).to_have_text("专注已暂停")
+        self.click("继续")
+        self.clock.fast_forward(47_210)
+        self.check("00:01", 0)
+        self.clock.fast_forward(1)
+        self.check_today(1, 1)
+
+    def test_late_retry_keeps_pause_after_tab_only_changed_settings_and_closed(self):
+        other, _ = self.delay_unsaved_pause()
+        self.check_pause_after_old_deadline(other)
+
+    def test_late_retry_keeps_pause_after_tab_corrected_clock_and_closed(self):
+        self.check_pause_after_old_deadline(self.correct_clock_while_pause_is_unsaved())
+
+    def test_late_retry_still_credits_an_overdue_replacement_round(self):
+        other = self.correct_clock_while_pause_is_unsaved()
+        other.get_by_role("button", name="重置").click()
+        other.get_by_role("button", name="开始", exact=True).click()
+        other.close()
+        self.clock.fast_forward(61_000)
+        self.retry_unsaved_pause()
+        self.check_today(1, 1)
+        self.page.locator("summary").click()
+        with self.page.expect_download() as info:
+            self.click("导出未保存进度")
+        timer = json.loads(info.value.path().read_bytes())["session"]["timer"]
+        self.assertEqual(timer["remainingMs"], 47_211)
+        self.assertEqual(timer["rounds"], 0)
+        self.page.reload()
+        self.check_today(1, 1)
 
     def check_displaced_pause(self, other, remaining=47_211):
         current = other.evaluate("localStorage.getItem('pomodoro:v1')")

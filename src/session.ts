@@ -97,7 +97,9 @@ function recoverDeadline(timer: Timer, now: number, checkpoint?: string | null):
   return timer;
 }
 
-export function restore(raw: string | null, checkpoint?: string | null, correct?: (timer: Timer) => Timer): Session {
+// Validate and correct the stored round without crediting a missed deadline.
+// A pending pause may still supersede this particular running timer.
+export function readSession(raw: string | null, checkpoint?: string | null, correct?: (timer: Timer) => Timer): Session {
   const initial = { durations: DEFAULTS, timer: freshTimer("focus", DEFAULTS.focus) };
   if (!raw) return initial;
   try {
@@ -116,7 +118,7 @@ export function restore(raw: string | null, checkpoint?: string | null, correct?
     if (!validTimer(timer, now)) {
       return { durations, timer: freshTimer("focus", durations.focus, totals) };
     }
-    return configure(advance({ ...timer, ...totals, paused: isPaused(timer) }, now), durations);
+    return configure({ ...timer, ...totals, paused: isPaused(timer) }, durations);
   } catch {
     return initial;
   }

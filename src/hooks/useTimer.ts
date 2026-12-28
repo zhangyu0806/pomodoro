@@ -4,7 +4,7 @@ import { createBackup, type Backup, type RestoreResult } from "../backup";
 import { recentDays } from "../history";
 import { readStorage, writeStorage, type SaveStatus } from "../storage";
 import {
-  DEFAULTS, MODES, advance, configure, freshTimer, isPaused, newRun, originalDeadline, restore, validMinutes,
+  DEFAULTS, MODES, advance, configure, freshTimer, isPaused, newRun, originalDeadline, readSession, validMinutes,
   type Mode, type Session, type Timer,
 } from "../session";
 
@@ -15,8 +15,8 @@ const LONG_BREAK_INTERVAL = 4;
 // Only this page can undo a discard. Statistics stay in the current timer.
 type TimerView = Session & { discarded?: Pick<Timer, "mode" | "durationMs" | "remainingMs" | "runId"> };
 
-function loadSession(raw: string | null, correct?: (timer: Timer) => Timer) {
-  return restore(raw, readStorage(CHECKPOINT), correct);
+function settle(saved: Session): Session {
+  return { ...saved, timer: advance(saved.timer, Date.now()) };
 }
 
 // Only running timers need a shared run ID. A failed pause keeps its source
@@ -28,7 +28,7 @@ function savedSession({ durations, timer }: Session) {
   });
 }
 
-const EMPTY_SESSION = savedSession(restore(null));
+const EMPTY_SESSION = savedSession(readSession(null));
 
 function keepPendingPause(previous: string | null, pending: string | null, latest: Session, runId?: string) {
   if (!previous || !pending || latest.timer.deadline === null) return null;
@@ -102,7 +102,9 @@ export function useTimer() {
   const [recovery, setRecovery] = useState<Backup | null>(null);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("saved");
   const pageOnly = saveStatus === "temporary";
-  const [{ durations, timer, discarded }, setSession] = useState<TimerView>(() => loadSession(initial));
+  const [{ durations, timer, discarded }, setSession] = useState<TimerView>(
+    () => settle(readSession(initial, readStorage(CHECKPOINT))),
+  );
   const [today, setToday] = useState(() => new Date().setHours(0, 0, 0, 0));
   const reschedule = useRef<((now: number, target: number | null) => void) | null>(null);
   const { mode, deadline, runId, remainingMs, durationMs, rounds, daily, history } = timer;
@@ -136,19 +138,21 @@ export function useTimer() {
     }
     let received: Session | null = null;
     if (raw !== stored.current) {
-      const latest = loadSession(raw, clock.correct);
+      // Compare the saved round before catching up. A settings edit can be
+      // older than the deadline without any other tab having credited it.
+      const latest = readSession(raw, readStorage(CHECKPOINT), clock.correct);
       const pause = keepPendingPause(stored.current, pending.current, latest, runId);
+      received = pause ?? settle(latest);
       // Sync the browser's save, but keep a displaced local edit available
       // for manual export in this tab. Never resurrect cleared storage.
       if (!raw) {
         setRecovery(null);
-      } else if (!pause && unsaved.current && unsaved.current !== savedSession(latest)) {
+      } else if (!pause && unsaved.current && unsaved.current !== savedSession(received)) {
         const local: Session = JSON.parse(unsaved.current);
         setRecovery(createBackup({ ...local, timer: clock.update(local.timer) }, clock.now));
       }
       stored.current = raw;
       pending.current = pause && savedSession(pause);
-      received = pause ?? latest;
       setSession(received);
     }
     const next = pending.current;
