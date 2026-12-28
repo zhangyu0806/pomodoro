@@ -152,7 +152,7 @@ export default function App() {
         </div>
 
         <div
-          className="relative grid place-items-center w-[clamp(10rem,46svh,16rem)] max-w-full aspect-square rounded-[var(--radius-full)] mb-section-sm [@media(max-height:42rem)]:mb-r3 narrow:mb-r2 compact:row-[1/4] compact:col-start-1 compact:w-48 compact:[--text-4xl:var(--text-3xl)]"
+          className="timer-ring relative grid place-items-center w-[clamp(10rem,46svh,16rem)] max-w-full aspect-square rounded-[var(--radius-full)] mb-section-sm [@media(max-height:42rem)]:mb-r3 narrow:mb-r2 compact:row-[1/4] compact:col-start-1 compact:w-48 compact:[--text-4xl:var(--text-3xl)]"
           style={{
             background: `conic-gradient(var(--color-accent) ${progress * 360}deg, var(--color-surface-raised, var(--color-border)) 0deg)`,
           }}

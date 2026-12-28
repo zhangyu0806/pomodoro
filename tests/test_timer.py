@@ -1,5 +1,6 @@
 """Build the app, then run with Playwright. POMODORO_BROWSER defaults to chromium."""
 
+from base64 import b64encode
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -841,6 +842,41 @@ class TimerTest(BrowserTest):
         expect(pause).to_be_in_viewport(ratio=1)
         self.clock.fast_forward(1_000)
         self.check("04:59", 1)
+
+    def test_forced_colors_draws_the_progress_arc_without_recoloring_timer_text(self):
+        self.page.emulate_media(forced_colors="active", reduced_motion="reduce")
+        self.page.set_viewport_size({"width": 375, "height": 667})
+        timer = self.page.get_by_role("timer")
+
+        def sides():
+            # A browser can report the gradient in CSS and still suppress it
+            # at paint time. Sample the track on either side of the clock.
+            png = timer.locator("../..").screenshot()
+            return self.page.evaluate("""async src => {
+                const image = new Image();
+                image.src = "data:image/png;base64," + src;
+                await image.decode();
+                const canvas = document.createElement("canvas");
+                canvas.width = image.width;
+                canvas.height = image.height;
+                const ctx = canvas.getContext("2d");
+                ctx.drawImage(image, 0, 0);
+                return [0.04, 0.96].map(x =>
+                    Array.from(ctx.getImageData(image.width * x, image.height / 2, 1, 1).data));
+            }""", b64encode(png).decode("ascii"))
+
+        empty = sides()
+        self.assertEqual(empty[0], empty[1])
+        self.click("开始")
+        self.clock.fast_forward(30_000)
+        self.check("00:30", 0)
+        left, right = sides()
+        self.assertEqual(left, empty[0])
+        self.assertNotEqual(left, right)
+        self.assertNotEqual(timer.evaluate("el => getComputedStyle(el).forcedColorAdjust"), "none")
+        self.clock.fast_forward(30_000)
+        self.check("00:00", 1)
+        self.assertEqual(sides(), [right, right])
 
     def test_progress_ring_and_controls_on_short_screens(self):
         self.page.set_viewport_size({"width": 320, "height": 568})
