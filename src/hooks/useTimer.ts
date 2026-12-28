@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { createBackup, type RestorePoint } from "../backup";
 import { recentDays } from "../history";
 import { readStorage, writeStorage } from "../storage";
 import {
@@ -98,24 +99,28 @@ export function useTimer() {
     return sync() ?? { durations, timer: readClock().update(timer) };
   }
 
-  function applyBackup(next: Session, expected: string) {
+  function applyBackup(next: Session, expected: string): RestorePoint | null {
     // Do not replace changes from another tab or an edit made during the preview.
     if (expected !== snapshot || stored.current !== readStorage(KEY)) {
       sync();
-      return false;
+      return null;
     }
     // A user action can run before the first timer callback after waking from sleep.
     const { now, target, update } = readClock();
     if (target !== null && target <= now) {
       setSession({ durations, timer: update(timer) });
-      return false;
+      return null;
     }
-    const raw = JSON.stringify(next);
-    if (storageError || !writeStorage(KEY, raw)) return false;
+    // Use the same idle representation as a tab reading this value on startup.
+    const restored = configure(next.timer, next.durations);
+    const raw = JSON.stringify(restored);
+    if (storageError || !writeStorage(KEY, raw)) return null;
     stored.current = raw;
     pending.current = null;
-    setSession(next);
-    return true;
+    setSession(restored);
+    // Freeze the outgoing timer at confirmation, not at preview or undo time.
+    const previous = createBackup({ durations, timer: update(timer) }, now).session;
+    return { previous, after: raw };
   }
 
   function switchMode(next: Mode) {

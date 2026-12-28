@@ -1,5 +1,5 @@
-import { useRef, useState } from "react";
-import { createBackup, readBackup, type Backup } from "../backup";
+import { useEffect, useRef, useState } from "react";
+import { createBackup, readBackup, type Backup, type RestorePoint } from "../backup";
 import { downloadFile } from "../download";
 import { formatTime, MODE_NAMES, type Session } from "../session";
 import { Button } from "./Button";
@@ -9,7 +9,7 @@ interface Props {
   rounds: number;
   sessionForExport: () => Session;
   snapshot: string;
-  applyBackup: (next: Session, expected: string) => boolean;
+  applyBackup: (next: Session, expected: string) => RestorePoint | null;
 }
 
 function download(session: Session) {
@@ -25,6 +25,12 @@ export function LocalBackup({ rounds, sessionForExport, snapshot, applyBackup }:
   const [open, setOpen] = useState(false);
   const [preview, setPreview] = useState<{ backup: Backup; before: string } | null>(null);
   const [message, setMessage] = useState("");
+  const [undo, setUndo] = useState<RestorePoint | null>(null);
+
+  // Only the importing tab holds the previous session. Never persist or export it.
+  useEffect(() => {
+    if (undo && snapshot !== undo.after) setUndo(null);
+  }, [snapshot, undo]);
 
   async function choose(file: File) {
     const request = ++selection.current;
@@ -44,8 +50,20 @@ export function LocalBackup({ rounds, sessionForExport, snapshot, applyBackup }:
   function confirm() {
     if (!preview) return;
     const restored = applyBackup(preview.backup.session, preview.before);
+    if (restored && restored.after !== snapshot) setUndo(restored);
     closePreview();
     setMessage(restored ? "已恢复时长、进度和专注统计。" : "本机进度已变更或存储不可用，未恢复备份。");
+  }
+
+  function undoRestore() {
+    if (!undo) return;
+    if (!applyBackup(undo.previous, undo.after)) {
+      setMessage("本机进度已变更或存储不可用，未撤销恢复。");
+      return;
+    }
+    setUndo(null);
+    setMessage("已撤销恢复，原时长、进度和统计已还原。");
+    chooseButton.current?.focus();
   }
 
   const incoming = preview?.backup.session;
@@ -86,6 +104,12 @@ export function LocalBackup({ rounds, sessionForExport, snapshot, applyBackup }:
       </div>
       <div aria-live="polite">
         {message && <p className="mt-3">{message}</p>}
+        {!preview && undo && undo.after === snapshot && (
+          <div className="mt-3 grid justify-items-start gap-2">
+            <p>刷新页面或更改计时与时长前可撤销。原先运行中的计时将恢复为暂停。</p>
+            <Button variant="ghost" onClick={undoRestore}>撤销恢复</Button>
+          </div>
+        )}
         {preview && incoming && (
           <div className="mt-3 grid gap-2">
             <p>{new Date(preview.backup.createdAt).toLocaleString("zh-CN")} · 累计 {incoming.timer.rounds} 轮</p>

@@ -3,6 +3,7 @@ import { advance, isPaused, MODES, validMinutes, validTimer, type Session } from
 
 const FORMAT = "pomodoro-backup-v1";
 export type Backup = { format: typeof FORMAT; createdAt: number; session: Session };
+export type RestorePoint = { previous: Session; after: string };
 
 // Project only timer fields. A portable snapshot never starts a second live timer.
 export function createBackup({ durations, timer }: Session, createdAt = Date.now()): Backup {

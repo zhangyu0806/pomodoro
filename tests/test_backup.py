@@ -143,6 +143,98 @@ class BackupTest(BrowserTest):
         self.assertTrue(timer["paused"])
         self.check("00:40", 0)
 
+    def test_undo_restores_previous_totals_and_pauses_at_confirmation(self):
+        self.open_backup()
+        old = self.download()
+        self.click("开始")
+        self.clock.fast_forward(60_000)
+        self.click("重来")
+        self.clock.fast_forward(10_000)
+        self.page.get_by_role("slider", name="专注时长").press("ArrowRight")
+        self.select(old)
+        expect(self.page.get_by_role("button", name="确认恢复")).to_be_visible()
+        self.clock.fast_forward(2_750)
+        self.click("确认恢复")
+        self.check("01:00", 0)
+        self.assertEqual(json.loads(self.download())["session"], json.loads(old)["session"])
+        self.open_backup()
+        self.clock.fast_forward(120_000)
+        self.open_backup()
+        self.click("撤销恢复")
+        self.check("00:48", 1)
+        self.check_today(1, 1)
+        expect(self.page.get_by_role("status")).to_have_text("专注已暂停")
+        expect(self.page.get_by_role("slider", name="专注时长")).to_have_value("2")
+        expect(self.page.get_by_role("button", name="选择备份")).to_be_focused()
+        expect(self.page.get_by_role("button", name="撤销恢复")).to_have_count(0)
+        self.page.reload()
+        self.check("00:48", 1)
+        self.click("继续")
+        self.clock.fast_forward(47_250)
+        self.check("00:00", 2)
+        self.check_today(2, 2)
+
+    def test_undo_does_not_override_a_missed_change_from_another_tab(self):
+        self.page.add_init_script("""for (const name of ['storage', 'focus', 'visibilitychange']) {
+            window.addEventListener(name, e => e.stopImmediatePropagation(), true);
+        }""")
+        self.page.reload()
+        self.open_backup()
+        raw = self.download()
+        self.click("恢复默认时长")
+        self.select(raw)
+        self.click("确认恢复")
+        undo = self.page.get_by_role("button", name="撤销恢复")
+        expect(undo).to_be_visible()
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        other.get_by_role("button", name="开始", exact=True).click()
+        saved = other.evaluate("localStorage.getItem('pomodoro:v1')")
+        undo.click()
+        expect(self.page.get_by_role("status")).to_have_text("专注中")
+        expect(undo).to_have_count(0)
+        self.assertEqual(other.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+
+    def test_undo_only_while_unchanged_and_not_after_reload(self):
+        self.open_backup()
+        raw = self.download()
+        undo = self.page.get_by_role("button", name="撤销恢复")
+        for action in ("edit", "reload"):
+            self.click("恢复默认时长")
+            self.select(raw)
+            self.click("确认恢复")
+            expect(undo).to_be_visible()
+            if action == "edit":
+                slider = self.page.get_by_role("slider", name="专注时长")
+                slider.press("ArrowRight")
+                expect(undo).to_have_count(0)
+                slider.press("ArrowLeft")
+            else:
+                self.page.reload()
+                self.open_backup()
+            self.check("01:00", 0)
+            expect(undo).to_have_count(0)
+
+    def test_failed_undo_keeps_restored_data_and_can_be_retried(self):
+        self.open_backup()
+        raw = self.download()
+        self.click("恢复默认时长")
+        self.select(raw)
+        self.click("确认恢复")
+        saved = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
+        self.page.evaluate("""() => {
+            const original = Storage.prototype.setItem;
+            Storage.prototype.setItem = function() {
+                Storage.prototype.setItem = original;
+                throw new DOMException('full', 'QuotaExceededError');
+            };
+        }""")
+        self.click("撤销恢复")
+        expect(self.page.get_by_text("未撤销", exact=False)).to_be_visible()
+        self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+        self.click("撤销恢复")
+        self.check("25:00", 0)
+
     def test_deadline_while_preview_is_open_prevents_stale_restore(self):
         self.open_backup()
         raw = self.download()
