@@ -38,7 +38,7 @@ export function restoreTotals(saved?: Totals): Totals {
   return pack(rounds, days);
 }
 
-function recorded({ daily, history }: Totals): FocusDay[] {
+export function recorded({ daily, history }: Totals): FocusDay[] {
   return daily ? [daily, ...(history ?? [])] : [];
 }
 

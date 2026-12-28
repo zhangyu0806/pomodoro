@@ -175,7 +175,7 @@ export default function App() {
           </Button>
         </div>
 
-        <FocusHistory days={week} rounds={rounds} saveStatus={saveStatus} onOpen={reviewLocalData} />
+        <FocusHistory days={week} totals={totals} saveStatus={saveStatus} onOpen={reviewLocalData} />
 
         <div className="w-full compact:col-span-2 compact:mt-r3 flex flex-wrap items-center justify-between gap-1 pb-2 mb-4 border-b-[1.5px] border-[var(--color-border)]">
           <h2 className="type-h3">时长设置</h2>

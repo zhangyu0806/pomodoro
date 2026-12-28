@@ -286,6 +286,58 @@ class TimerTest(BrowserTest):
         self.assertEqual(self.week_rows()[0], ["2026-01-12", 1, 1])
         expect(self.page.get_by_role("table")).to_have_accessible_name("近 7 天共 3 轮 · 3 分钟")
 
+    def test_review_of_sparse_days_keeps_week_totals_separate_and_omits_unknown_minutes(self):
+        self.page.evaluate("""() => {
+            const saved = JSON.parse(localStorage.getItem("pomodoro:v1"));
+            saved.timer.rounds = 12;
+            saved.timer.daily = {day: "2026-1-1", rounds: 2, minutes: 40};
+            saved.timer.history = [
+                {day: "2025-12-26", rounds: 1, minutes: 30},
+                {day: "2025-12-18", rounds: 3, minutes: 75},
+                {day: "2025-2-9", rounds: 2, minutes: 45},
+            ];
+            localStorage.setItem("pomodoro:v1", JSON.stringify(saved));
+        }""")
+        self.page.reload()
+        before = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
+        self.click("近 7 天")
+        panel = self.page.locator("#focus-history")
+        outside = panel.get_by_role("list", name="近 7 天以外的记录")
+        expect(self.page.get_by_role("table")).to_have_accessible_name("近 7 天共 3 轮 · 70 分钟")
+        self.assertEqual(len(self.week_rows()), 7)
+        expect(outside.get_by_role("listitem")).to_have_count(2)
+        expect(outside.locator('time[datetime="2025-12-18"]')).to_be_visible()
+        expect(outside).to_contain_text("3 轮 · 75 分钟")
+        expect(outside.locator('time[datetime="2025-02-09"]')).to_be_visible()
+        expect(panel).to_contain_text("4 轮没有日期明细")
+        self.page.set_viewport_size({"width": 320, "height": 568})
+        self.page.evaluate("document.documentElement.style.fontSize = '200%'")
+        self.assertEqual(self.page.evaluate("document.documentElement.scrollWidth"), 320)
+        self.clock.fast_forward(86_400_000)
+        expect(self.page.get_by_role("table")).to_have_accessible_name("近 7 天共 2 轮 · 40 分钟")
+        expect(outside.get_by_role("listitem")).to_have_count(3)
+        expect(outside.locator('time[datetime="2025-12-26"]')).to_be_visible()
+        expect(panel).to_contain_text("4 轮没有日期明细")
+        self.click("近 7 天")
+        expect(panel).to_be_hidden()
+        self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), before)
+
+    def test_review_after_clock_rollback_keeps_the_future_record_separate(self):
+        self.click("开始")
+        self.clock.fast_forward(60_000)
+        self.click("近 7 天")
+        outside = self.page.get_by_role("list", name="近 7 天以外的记录")
+        expect(outside).to_have_count(0)
+        self.clock.set_system_time(datetime(2025, 12, 31, 15, 0, tzinfo=timezone.utc))
+        self.page.evaluate("dispatchEvent(new Event('focus'))")
+        expect(self.page.get_by_role("table")).to_have_accessible_name("近 7 天共 0 轮 · 0 分钟")
+        expect(outside.locator('time[datetime="2026-01-01"]')).to_be_visible()
+        expect(outside).to_contain_text("1 轮 · 1 分钟")
+        self.clock.fast_forward(3_600_000)
+        expect(outside).to_have_count(0)
+        self.check_today(1, 1)
+        self.check("00:00", 1)
+
     def test_week_rolls_forward_without_losing_the_lifetime_count(self):
         self.page.set_viewport_size({"width": 320, "height": 568})
         self.click("近 7 天")

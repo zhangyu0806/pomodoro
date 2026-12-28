@@ -1,15 +1,51 @@
 import { useState } from "react";
-import { sumDays, type FocusDay } from "../history";
+import { recorded, sumDays, type FocusDay, type Totals } from "../history";
 import type { SaveStatus } from "../storage";
 
 interface Props {
   days: FocusDay[];
-  rounds: number;
+  totals: Totals;
   saveStatus: SaveStatus;
   onOpen: () => void;
 }
 
-export function FocusHistory({ days, rounds, saveStatus, onOpen }: Props) {
+function isoDate(day: string) {
+  const [year, month, date] = day.split("-");
+  return `${year}-${month.padStart(2, "0")}-${date.padStart(2, "0")}`;
+}
+
+// Gaps between focus days can leave a whole week empty even when the
+// browser still holds records. A clock rollback can also put a day ahead.
+function OtherRecords({ days, totals }: Pick<Props, "days" | "totals">) {
+  const saved = recorded(totals);
+  const outside = saved
+    .filter(({ day }) => !days.some(entry => entry.day === day))
+    .map(entry => ({ ...entry, day: isoDate(entry.day) }))
+    .sort((a, b) => b.day.localeCompare(a.day));
+  const undated = totals.rounds - sumDays(saved).rounds;
+  return (
+    <>
+      {outside.length > 0 && (
+        <>
+          <h3 id="other-dates" className="mt-r3 mb-r2 type-body-sm font-medium">近 7 天以外的记录</h3>
+          <ul aria-labelledby="other-dates" className="type-body-sm tabular-nums">
+            {outside.map(({ day, rounds, minutes }) => (
+              <li key={day} className="flex flex-wrap justify-between gap-x-3 py-2 border-t border-[var(--color-border)]">
+                <time dateTime={day}>{day}</time>
+                <span>{rounds} 轮 · {minutes} 分钟</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      <p className="mt-2 type-body-sm text-[var(--color-text-muted)]">
+        {undated > 0 ? `按完成日统计。累计中有 ${undated} 轮没有日期明细。` : "按完成日统计，仅含有日期的记录。"}
+      </p>
+    </>
+  );
+}
+
+export function FocusHistory({ days, totals, saveStatus, onOpen }: Props) {
   const [open, setOpen] = useState(false);
   const today = days[0];
   const { rounds: count, minutes } = sumDays(days);
@@ -22,7 +58,7 @@ export function FocusHistory({ days, rounds, saveStatus, onOpen }: Props) {
         (open ? "mb-r3" : "mb-section-md")
       }>
         <span className="narrow:text-center narrow:text-balance">今日专注 {today.rounds} 轮 · {today.minutes} 分钟</span>
-        <span>累计 {rounds} 轮</span>
+        <span>累计 {totals.rounds} 轮</span>
         <button
           type="button"
           aria-expanded={open}
@@ -59,11 +95,11 @@ export function FocusHistory({ days, rounds, saveStatus, onOpen }: Props) {
           </thead>
           <tbody>
             {days.map(({ day, rounds, minutes }, index) => {
-              const [year, month, date] = day.split("-");
+              const [, month, date] = day.split("-");
               return (
                 <tr key={day} className="border-t border-[var(--color-border)]">
                   <th scope="row" className="font-normal text-left py-2 narrow:text-balance">
-                    <time dateTime={`${year}-${month.padStart(2, "0")}-${date.padStart(2, "0")}`}>
+                    <time dateTime={isoDate(day)}>
                       {index === 0 ? "今天" : `${month}月${date}日`}
                     </time>
                   </th>
@@ -82,7 +118,7 @@ export function FocusHistory({ days, rounds, saveStatus, onOpen }: Props) {
             })}
           </tbody>
         </table>
-        <p className="mt-2 type-body-sm text-[var(--color-text-muted)]">按完成日统计，仅含有日期的记录。</p>
+        {open && <OtherRecords days={days} totals={totals} />}
       </section>
     </>
   );
