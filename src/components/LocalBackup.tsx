@@ -22,7 +22,7 @@ interface Props {
   dismissRecovery: () => void;
 }
 
-type Transfer = { kind: "download" | "copy"; text: string; fromRecovery: boolean } | { kind: "paste" };
+type Transfer = { kind: "download" | "copy"; text: string; fromRecovery: boolean };
 // After a conflict retain the validated backup without a confirmation token.
 // Only an explicit new preview may bind it to the latest session.
 type Proposal = { backup: Backup; before: string; blocked?: boolean } | { retry: Backup };
@@ -106,6 +106,10 @@ export function LocalBackup({
   const [message, setMessage] = useState("");
   const [undo, setUndo] = useState<RestorePoint | null>(null);
   const [transfer, setTransfer] = useState<Transfer | null>(null);
+  // An outgoing snapshot must not unmount the incoming draft, even if the
+  // user needs the clipboard to save this browser's progress first.
+  const [pasting, setPasting] = useState(false);
+  const showPaste = pasting && transfer?.kind !== "copy";
 
   // Opening from the warning must neither toggle a draft closed nor start a download.
   useImperativeHandle(ref, () => () => {
@@ -126,16 +130,19 @@ export function LocalBackup({
   // Focus alone can leave a newly inserted field below the viewport. Reveal
   // it only on a new transfer, without disturbing later edits or selections.
   useLayoutEffect(() => {
-    if (!transfer) return;
-    if (transfer.kind === "download") {
-      showTextButton.current?.scrollIntoView({ block: "nearest" });
-      return;
-    }
-    const field = transfer.kind === "copy" ? output.current : input.current;
+    if (transfer?.kind === "download") showTextButton.current?.scrollIntoView({ block: "nearest" });
+    if (transfer?.kind !== "copy") return;
+    const field = output.current;
     field?.focus({ preventScroll: true });
-    if (transfer.kind === "copy") field?.select();
+    field?.select();
     field?.scrollIntoView({ block: "center" });
   }, [transfer]);
+
+  useLayoutEffect(() => {
+    if (!showPaste) return;
+    input.current?.focus({ preventScroll: true });
+    input.current?.scrollIntoView({ block: "center" });
+  }, [showPaste]);
 
   // Keep the result and its next action together. A slow file read should
   // not pull someone back here after they return to the timer.
@@ -160,10 +167,16 @@ export function LocalBackup({
 
   function closeTransfer() {
     selection.current++;
-    if (transfer?.kind === "paste") pasteButton.current?.focus();
-    else if (transfer?.fromRecovery && recoveryButton.current) recoveryButton.current.focus();
-    else exportButton.current?.focus();
-    setTransfer(null);
+    if (showPaste) {
+      setPasting(false);
+      pasteButton.current?.focus();
+    } else {
+      setTransfer(null);
+      if (!pasting) {
+        const target = transfer?.fromRecovery && recoveryButton.current ? recoveryButton.current : exportButton.current;
+        target?.focus();
+      }
+    }
     setMessage("");
   }
 
@@ -176,7 +189,8 @@ export function LocalBackup({
     if (request !== selection.current) return;
     setMessage(backup ? "" : "无法读取这份备份，请检查番茄钟 JSON 内容是否完整。");
     if (backup) {
-      if (transfer?.kind === "paste" && !leftBackupPanel(input.current)) chooseButton.current?.focus();
+      if (showPaste && !leftBackupPanel(input.current)) chooseButton.current?.focus();
+      setPasting(false);
       setTransfer(null);
       setProposal({ backup, before });
     }
@@ -257,7 +271,7 @@ export function LocalBackup({
           return;
         }
         if (event.key !== "Escape") return;
-        if (transfer && transfer.kind !== "download") {
+        if (showPaste || transfer?.kind === "copy") {
           event.preventDefault();
           closeTransfer();
         } else if (proposal) {
@@ -269,6 +283,7 @@ export function LocalBackup({
         setOpen(event.currentTarget.open);
         if (!event.currentTarget.open) {
           selection.current++;
+          setPasting(false);
           setTransfer(null);
           setProposal(null);
           setMessage("");
@@ -287,7 +302,7 @@ export function LocalBackup({
             <Button ref={recoveryButton} variant="ghost" onClick={() => download(recovery, true)}>导出未保存进度</Button>
             <button type="button" className="underline cursor-pointer" onClick={() => {
               dismissRecovery();
-              if (transfer?.kind !== "paste") setTransfer(null);
+              setTransfer(null);
               exportButton.current?.focus();
             }}>忽略</button>
           </div>
@@ -300,13 +315,14 @@ export function LocalBackup({
         <Button ref={exportButton} variant="ghost" onClick={() => download(createBackup(sessionForExport()))}>导出备份</Button>
         <Button ref={chooseButton} className="scroll-my-2" variant="ghost" onClick={() => picker.current?.click()}>选择备份</Button>
         {!preview && (
-          <button ref={pasteButton} type="button" className="underline cursor-pointer" aria-expanded={transfer?.kind === "paste"}
+          <button ref={pasteButton} type="button" className="underline cursor-pointer" aria-expanded={showPaste}
             onClick={() => {
-              if (transfer?.kind === "paste") return closeTransfer();
+              if (showPaste) return closeTransfer();
               selection.current++;
               setProposal(null);
               setMessage("");
-              setTransfer({ kind: "paste" });
+              setTransfer(null);
+              setPasting(true);
             }}>
             粘贴备份
           </button>
@@ -322,20 +338,24 @@ export function LocalBackup({
       </div>
       {transfer?.kind === "download" && (
         <button ref={showTextButton} type="button" className="mt-3 scroll-my-2 underline cursor-pointer"
-          onClick={() => setTransfer({ ...transfer, kind: "copy" })}>
+          onClick={() => {
+            selection.current++;
+            setTransfer({ ...transfer, kind: "copy" });
+          }}>
           下载未开始？查看备份内容
         </button>
       )}
       {transfer?.kind === "copy" && (
         <div className="mt-3 grid justify-items-start gap-2">
           <p>复制本次导出的全部内容，在目标浏览器选择「粘贴备份」。计时变化后请重新导出。</p>
+          {pasting && <p>收起后可继续预览已粘贴的备份。</p>}
           <textarea ref={output} readOnly rows={4} className={textArea} aria-label="备份内容" spellCheck={false}
             onFocus={(event) => event.currentTarget.select()} value={transfer.text} />
           <button type="button" className="underline cursor-pointer" onClick={closeTransfer}>收起备份内容</button>
         </div>
       )}
-      {transfer?.kind === "paste" && (
-        <div className="mt-3 grid justify-items-start gap-2">
+      {pasting && (
+        <div hidden={!showPaste} className="mt-3 grid justify-items-start gap-2">
           {/* One extra character ensures a truncated oversized paste still fails validation. */}
           <textarea ref={input} rows={4} className={textArea} aria-label="粘贴备份内容"
             spellCheck={false} autoComplete="off" autoCapitalize="none" autoCorrect="off"
