@@ -944,6 +944,98 @@ class TimerTest(BrowserTest):
         self.click("开始专注")
         expect(other).to_have_title("01:00 专注中 · 番茄钟")
 
+    def delay_tab_events(self):
+        self.page.add_init_script("""for (const name of ['storage', 'focus', 'visibilitychange', 'pageshow']) {
+            window.addEventListener(name, e => e.stopImmediatePropagation(), true);
+        }""")
+        self.page.reload()
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        return other
+
+    def test_delayed_tab_can_pause_and_resume_after_an_independent_duration_edit(self):
+        self.click("开始")
+        other = self.delay_tab_events()
+        self.clock.fast_forward(12_250)
+        other.get_by_role("slider", name="专注时长").press("ArrowRight")
+        expect(self.page.get_by_role("slider", name="专注时长")).to_have_value("1")
+        self.click("暂停")
+        for tab in (self.page, other):
+            expect(tab.get_by_role("status")).to_have_text("专注已暂停")
+            expect(tab.get_by_role("slider", name="专注时长")).to_have_value("2")
+        self.clock.fast_forward(60_000)
+        self.check("00:48", 0)
+        other.get_by_role("slider", name="短休时长").press("Home")
+        self.click("继续")
+        expect(other.get_by_role("status")).to_have_text("专注中")
+        self.clock.fast_forward(47_750)
+        self.check("00:00", 1)
+        self.check_today(1, 1)
+        other.get_by_role("slider", name="短休时长").press("ArrowRight")
+        self.click("开始短休")
+        expect(other).to_have_title("02:00 短休中 · 番茄钟")
+        self.page.reload()
+        self.check("02:00", 1)
+
+    def test_delayed_tab_cannot_apply_an_old_button_to_another_round(self):
+        self.click("开始")
+        other = self.delay_tab_events()
+        self.clock.fast_forward(10_000)
+        other.get_by_role("button", name="暂停", exact=True).click()
+        self.click("暂停")  # Do not resume a round already paused elsewhere.
+        expect(self.page.get_by_role("status")).to_have_text("专注已暂停")
+        other.get_by_role("button", name="重置", exact=True).click()
+        self.click("继续")
+        expect(self.page.get_by_role("status")).to_have_text("专注")
+        self.check("01:00", 0)
+        other.get_by_role("button", name="开始", exact=True).click()
+        self.click("开始")
+        self.clock.fast_forward(3_000)
+        other.get_by_role("button", name="重置", exact=True).click()
+        other.get_by_role("button", name="开始", exact=True).click()
+        self.click("暂停")  # Same mode and duration, different deadline.
+        expect(self.page.get_by_role("status")).to_have_text("专注中")
+        self.clock.fast_forward(60_000)
+        self.check_today(1, 1)
+        other.reload()
+        expect(other.get_by_text("累计 1 轮", exact=True)).to_be_visible()
+
+    def test_delayed_tab_combines_independent_edits_without_reverting_a_pause(self):
+        self.click("开始")
+        other = self.delay_tab_events()
+        self.clock.fast_forward(10_000)
+        other.get_by_role("button", name="暂停", exact=True).click()
+        other.get_by_role("slider", name="专注时长").press("ArrowRight")
+        self.page.get_by_role("slider", name="长休时长").press("Home")
+        expect(self.page.get_by_role("status")).to_have_text("专注已暂停")
+        self.check("00:50", 0)
+        expect(other.get_by_role("slider", name="长休时长")).to_have_value("1")
+        expect(self.page.get_by_role("slider", name="专注时长")).to_have_value("2")
+        other.get_by_role("slider", name="短休时长").press("Home")
+        self.page.get_by_role("slider", name="短休时长").press("End")
+        expect(self.page.get_by_role("slider", name="短休时长")).to_have_value("1")
+        self.page.reload()
+        self.check("00:50", 0)
+
+    def test_delayed_tab_resets_settings_only_if_they_are_still_current(self):
+        self.click("开始")
+        other = self.delay_tab_events()
+        self.clock.fast_forward(15_000)
+        other.get_by_role("button", name="暂停", exact=True).click()
+        self.click("恢复默认时长")
+        self.check("00:45", 0)
+        expect(other.get_by_role("slider", name="专注时长")).to_have_value("25")
+        expect(self.page.get_by_role("status")).to_have_text("专注已暂停")
+        other.get_by_role("slider", name="长休时长").press("Home")
+        self.click("长休")
+        self.check("01:00", 0)
+        expect(other.get_by_role("status")).to_have_text("长休")
+        other.get_by_role("slider", name="专注时长").press("End")
+        self.click("恢复默认时长")
+        expect(self.page.get_by_role("slider", name="专注时长")).to_have_value("60")
+        self.page.reload()
+        self.check("01:00", 0)
+
     def test_stale_tab_cannot_finish_a_paused_round(self):
         # A suspended tab can miss the storage event and wake at the old deadline.
         self.page.add_init_script("""window.addEventListener('storage',

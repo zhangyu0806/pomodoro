@@ -123,7 +123,19 @@ export function useTimer() {
     return { previous, after: raw };
   }
 
+  // Read shared changes before queuing an action. Updated settings can coexist
+  // with it, but a stale Pause must never resume a pause or stop a new round.
+  function syncTimerAction() {
+    const latest = sync()?.timer;
+    return !latest || (
+      latest.mode === mode && latest.durationMs === durationMs &&
+      latest.deadline === deadline && latest.rounds === rounds &&
+      (running || (latest.remainingMs === remainingMs && isPaused(latest) === paused))
+    );
+  }
+
   function switchMode(next: Mode) {
+    if (!syncTimerAction()) return;
     const { update } = readClock();
     setSession(({ durations, timer }) => ({
       durations, timer: freshTimer(next, durations[next], update(timer)),
@@ -131,6 +143,7 @@ export function useTimer() {
   }
 
   function startNext() {
+    if (!syncTimerAction()) return;
     const now = Date.now();
     setSession((state) => {
       if (state.timer.remainingMs !== 0) return state;
@@ -141,14 +154,19 @@ export function useTimer() {
 
   function setDuration(mode: Mode, minutes: number) {
     if (!validMinutes(minutes)) return;
+    const latest = sync();
+    if (latest && latest.durations[mode] !== durations[mode]) return;
     setSession(({ durations, timer }) => configure(timer, { ...durations, [mode]: minutes }));
   }
 
   function resetDurations() {
+    const latest = sync();
+    if (latest && MODES.some((mode) => latest.durations[mode] !== durations[mode])) return;
     setSession(({ timer }) => configure(timer, DEFAULTS));
   }
 
   function toggleTimer() {
+    if (!syncTimerAction()) return;
     const { now, update } = readClock();
     setSession(({ timer, durations }) => {
       if (timer.deadline !== null) {
