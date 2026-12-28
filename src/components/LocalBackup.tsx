@@ -23,6 +23,26 @@ interface Props {
 type Transfer = { kind: "download" | "copy"; text: string; fromRecovery: boolean } | { kind: "paste" };
 const textArea = "w-full min-w-0 p-2 type-mono bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[var(--radius-input)]";
 
+function changedDuration({ timer, durations }: Session) {
+  return timer.durationMs !== durations[timer.mode] * 60_000 ? timer.mode : null;
+}
+
+function BackupDurations({ session }: { session: Session }) {
+  const changed = changedDuration(session);
+  return (
+    <p className="flex flex-wrap gap-x-1 max-[22rem]:justify-between">
+      {MODES.map((mode, index) => (
+        <Fragment key={mode}>
+          {index > 0 && <span className="max-[22rem]:hidden"> · </span>}
+          <span className="inline-block">
+            {mode === changed && "下轮"}{MODE_NAMES[mode]} {session.durations[mode]} 分钟
+          </span>
+        </Fragment>
+      ))}
+    </p>
+  );
+}
+
 function backupControlDuringEdit(target: EventTarget) {
   if (document.activeElement?.matches("input[type=number]") && target instanceof Element) {
     return target.closest<HTMLElement>("button, summary");
@@ -133,8 +153,6 @@ export function LocalBackup({
   const pageOnly = saveStatus === "temporary";
   const offerTemporary = saveStatus !== "saved" || preview?.blocked;
   const stats = incoming && previewHistory(week, totals, incoming.timer);
-  const changedMode = incoming && incoming.timer.durationMs !== incoming.durations[incoming.timer.mode] * 60_000
-    ? incoming.timer.mode : null;
   const displaced = recovery?.session.timer;
   return (
     <details
@@ -176,8 +194,9 @@ export function LocalBackup({
       <OfflineStatus open={open} />
       {recovery && displaced && !preview && (
         <div className="mt-3 grid gap-2">
-          <p>已同步浏览器中的进度。刷新或关闭前，可单独导出本页未保存的记录。</p>
+          <p>本页有未保存的计时或时长设置。刷新或关闭前可单独导出。</p>
           <p>{MODE_NAMES[displaced.mode]} {formatTime(Math.ceil(displaced.remainingMs / 1000))} · 累计 {displaced.rounds} 轮</p>
+          <BackupDurations session={recovery.session} />
           <div className="flex flex-wrap gap-3">
             <Button ref={recoveryButton} variant="ghost" onClick={() => download(recovery, true)}>导出未保存进度</Button>
             <button type="button" className="underline cursor-pointer" onClick={() => {
@@ -254,20 +273,11 @@ export function LocalBackup({
               <span className="inline-block narrow:text-balance">今天 {stats.today.rounds} 轮 · {stats.today.minutes} 分钟，</span>
               <span className="inline-block narrow:text-balance">近 7 天 {stats.rounds} 轮 · {stats.minutes} 分钟</span>
             </p>
-            <p className="flex flex-wrap gap-x-1 max-[22rem]:justify-between">
-              {MODES.map((mode, index) => (
-                <Fragment key={mode}>
-                  {index > 0 && <span className="max-[22rem]:hidden"> · </span>}
-                  <span className="inline-block">
-                    {mode === changedMode && "下轮"}{MODE_NAMES[mode]} {incoming.durations[mode]} 分钟
-                  </span>
-                </Fragment>
-              ))}
-            </p>
+            <BackupDurations session={incoming} />
             <p>
               {MODE_NAMES[incoming.timer.mode]}{incoming.timer.paused ? "已暂停" : incoming.timer.remainingMs ? "待开始" : "已结束"}
               {" · "}{formatTime(Math.ceil(incoming.timer.remainingMs / 1000))}
-              {changedMode && ` · 本轮 ${incoming.timer.durationMs / 60_000} 分钟`}
+              {changedDuration(incoming) && ` · 本轮 ${incoming.timer.durationMs / 60_000} 分钟`}
             </p>
             {stats.reducedDays > 0 && (
               <p className="font-medium">恢复后，近 7 天中有 {stats.reducedDays} 天的专注轮数或时长将减少。</p>

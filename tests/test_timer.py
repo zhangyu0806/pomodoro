@@ -2086,6 +2086,65 @@ class TimerTest(BrowserTest):
         self.page.reload()
         self.check("00:55", 0)
 
+    def conflicting_pause(self):
+        self.click("开始")
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        self.clock.fast_forward(12_789)
+        self.block_timer_writes()
+        self.click("暂停")
+        for mode in ("短休", "长休"):
+            self.page.get_by_role("slider", name=mode + "时长").press("ArrowRight")
+        self.page.locator("summary").click()
+
+        def edit(mode, value):
+            field = other.get_by_role("spinbutton", name=mode + "分钟数")
+            field.fill(value)
+            field.press("Enter")
+            expect(self.page.get_by_role("slider", name=mode + "时长")).to_have_value(value)
+
+        edit("短休", "7")
+        return other, edit
+
+    def exported_session(self, label):
+        with self.page.expect_download() as download:
+            self.click(label)
+        return json.loads(download.value.path().read_bytes())["session"]
+
+    def test_conflicting_settings_preserve_the_original_unsaved_pause_for_export(self):
+        other, edit = self.conflicting_pause()
+        edit("长休", "17")
+        self.page.evaluate("restoreWrites()")
+        expect(other.get_by_role("status")).to_have_text("专注已暂停")
+        self.clock.fast_forward(65_000)
+        self.check("00:48", 0)
+        expect(self.page.get_by_text("短休 6 分钟", exact=True)).to_be_visible()
+        local = self.exported_session("导出未保存进度")
+        shared = self.exported_session("导出备份")
+        self.assertEqual(local["durations"], {"focus": 1, "short": 6, "long": 16})
+        self.assertEqual(shared["durations"], {"focus": 1, "short": 7, "long": 17})
+        self.assertEqual(local["timer"], shared["timer"])
+        self.assertEqual(shared["timer"]["remainingMs"], 47_211)
+        self.assertEqual(other.evaluate("JSON.parse(localStorage.getItem('pomodoro:v1'))"), shared)
+        expect(other.locator("summary")).not_to_contain_text("有未保存的进度")
+        self.click("忽略")
+        expect(self.page.get_by_role("button", name="导出未保存进度")).to_have_count(0)
+        self.page.reload()
+        self.check("00:48", 0)
+
+    def test_reset_after_a_conflict_preserves_the_local_settings_and_never_restarts_the_timer(self):
+        other, edit = self.conflicting_pause()
+        edit("长休", "17")
+        other.get_by_role("button", name="重置").click()
+        expect(self.page.get_by_role("status")).to_have_text("专注")
+        self.page.evaluate("restoreWrites()")
+        local = self.exported_session("导出未保存进度")
+        self.assertEqual(local["durations"], {"focus": 1, "short": 6, "long": 16})
+        self.assertEqual(local["timer"]["remainingMs"], 47_211)
+        self.clock.fast_forward(65_000)
+        self.check("01:00", 0)
+        expect(other.get_by_role("status")).to_have_text("专注")
+
     def prepare_delayed_events(self):
         self.page.add_init_script("""for (const name of ['storage', 'focus', 'visibilitychange', 'pageshow']) {
             window.addEventListener(name, e => { if (window.delayed) e.stopImmediatePropagation(); }, true);

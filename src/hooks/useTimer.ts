@@ -15,6 +15,7 @@ const LONG_BREAK_INTERVAL = 4;
 
 // Only this page can undo a discard. Statistics stay in the current timer.
 type TimerView = Session & { discarded?: Pick<Timer, "mode" | "durationMs" | "remainingMs" | "runId"> };
+type PendingSave = { value: string; hasRecovery?: boolean };
 
 function settle(saved: Session): Session {
   return { ...saved, timer: advance(saved.timer, Date.now()) };
@@ -66,10 +67,14 @@ function keepPendingPause(previous: string | null, pending: string | null, lates
     ...current, remainingMs: prior.remainingMs, deadline: null, observedAt: undefined, recoveredFrom: undefined, paused: true,
   };
   const durations = { ...latest.durations };
+  let conflict = false;
   for (const mode of MODES) {
-    if (durations[mode] === base.durations[mode]) durations[mode] = local.durations[mode];
+    const before = base.durations[mode];
+    const edited = local.durations[mode];
+    if (durations[mode] === before) durations[mode] = edited;
+    else if (edited !== before && edited !== durations[mode]) conflict = true;
   }
-  return { durations, timer: paused };
+  return { session: { durations, timer: paused }, displaced: conflict ? local : null };
 }
 
 // Wall time includes sleep. While this document is alive, the monotonic clock
@@ -107,7 +112,7 @@ function trackDeadline(
 export function useTimer() {
   const [initial] = useState(() => readStorage(KEY) ?? null);
   const stored = useRef(initial);
-  const pending = useRef<string | null>(null);
+  const pending = useRef<PendingSave | null>(null);
   const unsaved = useRef<string | null>(null);
   const [recovery, setRecovery] = useState<Backup | null>(null);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("saved");
@@ -136,7 +141,7 @@ export function useTimer() {
     // An explicit page-only import must never reconnect to the shared timer.
     if (pageOnly) return null;
     function failedSave() {
-      const edit = pending.current;
+      const edit = pending.current?.value ?? null;
       // A fresh page opened while storage was unavailable may have no edits.
       const untouched = stored.current === null && edit === EMPTY_SESSION;
       unsaved.current = !untouched && edit !== stored.current ? edit : null;
@@ -152,21 +157,30 @@ export function useTimer() {
       // Compare the saved round before catching up. A settings edit can be
       // older than the deadline without any other tab having credited it.
       const latest = readSession(raw, readStorage(CHECKPOINT), clock.correct);
-      const pause = keepPendingPause(stored.current, pending.current, latest, runId);
-      received = pause ?? settle(latest);
+      const edit = pending.current;
+      const pause = keepPendingPause(stored.current, edit?.value ?? null, latest, runId);
+      received = pause?.session ?? settle(latest);
       // Sync the browser's save, but keep a displaced local edit available
       // for manual export in this tab. Never resurrect cleared storage.
       if (!raw) {
         setRecovery(null);
-      } else if (!pause && unsaved.current && unsaved.current !== savedSession(received)) {
-        const local: Session = JSON.parse(unsaved.current);
-        setRecovery(createBackup({ ...local, timer: clock.update(local.timer) }, clock.now));
+      } else if (!edit?.hasRecovery) {
+        // A retry can merge several remote edits. Never replace the original
+        // unsaved settings with an intermediate merge or a later reset.
+        if (pause?.displaced) {
+          setRecovery(createBackup(pause.displaced, clock.now));
+        } else if (!pause && unsaved.current && unsaved.current !== savedSession(received)) {
+          const local: Session = JSON.parse(unsaved.current);
+          setRecovery(createBackup({ ...local, timer: clock.update(local.timer) }, clock.now));
+        }
       }
       stored.current = raw;
-      pending.current = pause && savedSession(pause);
+      pending.current = pause && {
+        value: savedSession(pause.session), hasRecovery: edit?.hasRecovery || !!pause.displaced,
+      };
       setSession(received);
     }
-    const next = pending.current;
+    const next = pending.current?.value ?? null;
     if (next !== null && next !== raw && !writeStorage(KEY, next)) {
       failedSave();
       return received;
@@ -182,16 +196,17 @@ export function useTimer() {
   // A reload immediately after the UI changes must see the same saved state.
   useLayoutEffect(() => {
     if (pageOnly) return;
-    pending.current = snapshot;
+    if (pending.current?.value !== snapshot) pending.current = { value: snapshot };
     sync();
   }, [snapshot, sync, pageOnly]);
 
   const checkFileSession = useCallback(() => {
-    // Do not retry failed writes or displace unsaved edits on a passive check.
-    if (pageOnly || pending.current !== null) return;
+    // A missed storage event can carry settings for a pending pause. Only
+    // retry on a changed, previously known save, never on every interval.
+    if (pageOnly || (pending.current && (!paused || stored.current === null))) return;
     const raw = readStorage(KEY);
     if (raw !== undefined && raw !== stored.current) sync();
-  }, [sync, pageOnly]);
+  }, [sync, pageOnly, paused]);
 
   // A user action may arrive before the first timer callback after sleep.
   // Settle the original round before editing settings or exporting a copy.
@@ -397,7 +412,10 @@ export function useTimer() {
   return {
     mode, totals, running, paused, durations, switchMode, toggleTimer, setDuration, resetDurations, saveStatus, announce,
     week, sessionForExport, snapshot, syncSnapshot, checkFileSession, applyBackup,
-    recovery, dismissRecovery: () => setRecovery(null),
+    recovery, dismissRecovery: () => {
+      if (pending.current) pending.current.hasRecovery = false;
+      setRecovery(null);
+    },
     nextMode, startNext, discarded, undoDiscard, durationChanged: durations[mode] * 60_000 !== durationMs,
     hasCustomDurations: MODES.some((m) => durations[m] !== DEFAULTS[m]),
     deadline, runId: running ? runId : undefined, pausedMs: paused ? remainingMs : null,
