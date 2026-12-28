@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { Button } from "./components/Button";
 import { FocusHistory } from "./components/FocusHistory";
 import { LocalBackup } from "./components/LocalBackup";
@@ -15,7 +15,7 @@ export default function App() {
   const {
     mode, rounds, running, paused, durations, switchMode, toggleTimer, setDuration, remaining, progress,
     nextMode, startNext, resetDurations, durationChanged, hasCustomDurations, week, storageError,
-    sessionForExport, snapshot, syncSnapshot, applyBackup, recovery, dismissRecovery,
+    sessionForExport, snapshot, syncSnapshot, checkFileSession, applyBackup, recovery, dismissRecovery,
   } = useTimer();
   const time = formatTime(remaining);
   const finished = remaining === 0;
@@ -49,6 +49,28 @@ export default function App() {
   useLayoutEffect(() => {
     document.title = `${title} · 番茄钟`;
   }, [title]);
+
+  // Visible file windows can share storage without receiving storage events
+  // or BroadcastChannel messages. Leave web pages and hidden files event-driven.
+  useEffect(() => {
+    if (location.protocol !== "file:") return;
+    let interval: number | undefined;
+    function watch() {
+      window.clearInterval(interval);
+      if (document.visibilityState === "visible") {
+        interval = window.setInterval(() => {
+          checkFileSession();
+          syncPreferences();
+        }, 4000);
+      }
+    }
+    watch();
+    document.addEventListener("visibilitychange", watch);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", watch);
+    };
+  }, [checkFileSession, syncPreferences]);
 
   return (
     <div className="min-h-screen bg-[var(--color-bg)] text-[var(--color-text)]">

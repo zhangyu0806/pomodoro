@@ -140,6 +140,13 @@ export function useTimer() {
     sync();
   }, [snapshot, sync]);
 
+  const checkFileSession = useCallback(() => {
+    // Do not retry failed writes or displace unsaved edits on a passive check.
+    if (pending.current !== null) return;
+    const raw = readStorage(KEY);
+    if (raw !== undefined && raw !== stored.current) sync();
+  }, [sync]);
+
   // A local file can share storage without receiving storage or focus events.
   // Pin a preview to the save we just read, before the asynchronous file read.
   function syncSnapshot() {
@@ -308,7 +315,7 @@ export function useTimer() {
 
   return {
     mode, rounds, running, paused, durations, switchMode, toggleTimer, setDuration, resetDurations, storageError,
-    week, sessionForExport, snapshot, syncSnapshot, applyBackup,
+    week, sessionForExport, snapshot, syncSnapshot, checkFileSession, applyBackup,
     recovery, dismissRecovery: () => setRecovery(null),
     nextMode, startNext, durationChanged: durations[mode] * 60_000 !== durationMs,
     hasCustomDurations: MODES.some((m) => durations[m] !== DEFAULTS[m]),

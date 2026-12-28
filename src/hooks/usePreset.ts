@@ -64,10 +64,10 @@ export function usePreset() {
     setTheme(theme === "light" ? "dark" : "light");
   }, [theme, setTheme]);
 
-  function syncPreferences() {
+  const syncPreferences = useCallback(() => {
     syncPreset();
     syncTheme();
-  }
+  }, [syncPreset, syncTheme]);
 
   return { preset, setPreset, theme, setTheme, toggleTheme, syncPreferences };
 }

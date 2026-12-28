@@ -1,6 +1,7 @@
 """Exercise the standalone artifact with no website, server or browser profile."""
 
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,58 @@ from playwright.sync_api import expect, sync_playwright
 
 
 class StandaloneTest(unittest.TestCase):
+    def test_visible_file_recovers_silent_pause_and_restart_while_idle(self):
+        with TemporaryDirectory(prefix="pomo-") as directory, sync_playwright() as playwright:
+            root = Path(directory)
+            target = root / "番茄钟.html"
+            target.write_bytes((Path(__file__).resolve().parents[1] / "dist" / "pomodoro.html").read_bytes())
+            engine = getattr(playwright, os.environ.get("POMODORO_BROWSER", "chromium"))
+            with closing(engine.launch_persistent_context(root / "profile", headless=True)) as context:
+                first, other = context.new_page(), context.new_page()
+                start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+                first.clock.install(time=start)
+                first.clock.pause_at(start + timedelta(seconds=1))
+                other.add_init_script("""for (const name of ['storage', 'focus']) {
+                    window.addEventListener(name, e => e.stopImmediatePropagation(), true);
+                }""")
+                first.goto(target.as_uri())
+                first.get_by_role("button", name="开始", exact=True).click()
+                other.goto(target.as_uri())
+                status = other.get_by_role("status")
+                expect(status).to_have_text("专注中")
+                first.clock.fast_forward(12_000)
+                first.get_by_role("button", name="暂停").click()
+                first.get_by_role("button", name="切到暗色").click()
+                first.clock.fast_forward(5_000)
+                expect(status).to_have_text("专注已暂停")
+                expect(other.get_by_role("timer")).to_have_text("24:48")
+                expect(other.locator("html")).to_have_attribute("data-theme", "dark")
+
+                # A passive check must not continually write even if storage is shared.
+                other.evaluate("""() => {
+                    window.reads = window.writes = 0;
+                    const get = Storage.prototype.getItem, set = Storage.prototype.setItem;
+                    Storage.prototype.getItem = function(k) { reads++; return get.call(this, k); };
+                    Storage.prototype.setItem = function(k, v) { writes++; return set.call(this, k, v); };
+                }""")
+                first.clock.run_for(12_000)
+                self.assertEqual(other.evaluate("writes"), 0)
+                self.assertLessEqual(other.evaluate("reads"), 12)
+                first.get_by_role("button", name="继续").click()
+                first.clock.fast_forward(5_000)
+                expect(status).to_have_text("专注中")
+                expect(other.get_by_role("timer")).to_have_text("24:43")
+                first.get_by_role("button", name="重置").click()
+                first.clock.fast_forward(5_000)
+                expect(status).to_have_text("专注")
+                other.evaluate("""() => {
+                    Object.defineProperty(document, 'visibilityState', {value: 'hidden'});
+                    document.dispatchEvent(new Event('visibilitychange'));
+                    window.reads = 0;
+                }""")
+                first.clock.run_for(12_000)
+                self.assertEqual(other.evaluate("reads"), 0)
+
     def test_disk_entry_offers_portable_timer_when_site_assets_cannot_load(self):
         with TemporaryDirectory(prefix="pomo-") as directory, sync_playwright() as playwright:
             engine = getattr(playwright, os.environ.get("POMODORO_BROWSER", "chromium"))
