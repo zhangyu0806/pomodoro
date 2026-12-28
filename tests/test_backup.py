@@ -242,6 +242,29 @@ class BackupTest(BrowserTest):
         expect(self.page.get_by_role("button", name="导出备份")).to_be_focused()
         self.check("00:50", 0)
 
+    def test_repeated_blocked_exports_select_the_latest_snapshot_only_on_request(self):
+        self.page.evaluate("() => { URL.createObjectURL = () => { throw new Error('download denied'); }; }")
+        self.click("开始")
+        self.open_backup()
+        export = self.page.get_by_role("button", name="导出备份")
+        text = self.page.get_by_role("textbox", name="备份内容", exact=True)
+        for index, remaining in enumerate((56_875, 52_750, 48_625)):
+            self.clock.fast_forward(3_125)
+            if index == 2:
+                export.click()
+            else:
+                export.press("Enter")
+            expect(text).to_be_focused()
+            selected = text.evaluate("el => el.value.slice(el.selectionStart, el.selectionEnd)")
+            self.assertEqual(selected, text.input_value())
+            self.assertEqual(json.loads(selected)["session"]["timer"]["remainingMs"], remaining)
+            text.evaluate("el => el.setSelectionRange(1, 4)")
+            self.clock.fast_forward(1_000)
+            self.assertEqual(text.evaluate("el => [el.selectionStart, el.selectionEnd]"), [1, 4])
+        self.page.keyboard.press("Escape")
+        expect(text).to_have_count(0)
+        expect(export).to_be_focused()
+
     def test_pasted_text_cannot_bypass_limits_or_conflict_checks(self):
         self.open_backup()
         raw = self.download().decode()
@@ -725,6 +748,31 @@ class BackupTest(BrowserTest):
         self.page.evaluate("reconnect(); window.dispatchEvent(new Event('focus'))")
         self.open_backup()
         expect(self.page.get_by_role("button", name="导出未保存进度")).to_have_count(0)
+
+    def test_closing_recovery_text_returns_to_the_unsaved_export(self):
+        original = self.temporarily_isolate_existing_save()
+        self.page.get_by_role("slider", name="专注时长").press("Home")
+        self.click("开始")
+        self.clock.fast_forward(12_789)
+        self.click("暂停")
+        self.page.evaluate("reconnect(); window.dispatchEvent(new Event('focus'))")
+        self.open_backup()
+        recovery = self.page.get_by_role("button", name="导出未保存进度")
+        with self.page.expect_download() as info:
+            recovery.press("Enter")
+        self.click("下载未开始？查看备份内容")
+        text = self.page.get_by_role("textbox", name="备份内容", exact=True)
+        self.assertEqual(text.input_value(), info.value.path().read_text(encoding="utf-8"))
+        self.page.keyboard.press("Escape")
+        expect(recovery).to_be_focused()
+        self.page.evaluate("() => { URL.createObjectURL = () => { throw new Error('download denied'); }; }")
+        self.click("导出备份")
+        self.assertEqual(json.loads(text.input_value())["session"], json.loads(original))
+        recovery.press("Enter")
+        self.assertEqual(json.loads(text.input_value())["session"]["timer"]["remainingMs"], 47_211)
+        self.click("收起备份内容")
+        expect(recovery).to_be_focused()
+        self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), original)
 
     def test_conflicting_save_keeps_one_private_export_until_dismissed(self):
         self.click("开始")

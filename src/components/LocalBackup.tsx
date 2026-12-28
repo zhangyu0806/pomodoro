@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createBackup, MAX_BACKUP_BYTES, readBackup, type Backup, type RestorePoint, type RestoreResult } from "../backup";
 import { downloadFile } from "../download";
 import { previewHistory, type FocusDay, type Totals } from "../history";
@@ -20,7 +20,7 @@ interface Props {
   dismissRecovery: () => void;
 }
 
-type Transfer = { kind: "download" | "copy"; text: string } | { kind: "paste" };
+type Transfer = { kind: "download" | "copy"; text: string; fromRecovery: boolean } | { kind: "paste" };
 const textArea = "w-full min-w-0 p-2 type-mono bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[var(--radius-input)]";
 
 export function LocalBackup({
@@ -28,8 +28,10 @@ export function LocalBackup({
 }: Props) {
   const picker = useRef<HTMLInputElement>(null);
   const exportButton = useRef<HTMLButtonElement>(null);
+  const recoveryButton = useRef<HTMLButtonElement>(null);
   const pasteButton = useRef<HTMLButtonElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
+  const output = useRef<HTMLTextAreaElement>(null);
   const chooseButton = useRef<HTMLButtonElement>(null);
   const undoButton = useFocusFallback(chooseButton);
   const selection = useRef(0);
@@ -44,22 +46,32 @@ export function LocalBackup({
     if (undo && snapshot !== undo.after) setUndo(null);
   }, [snapshot, undo]);
 
-  function download(backup: Backup) {
+  // A blocked repeat download reuses the textarea. Select only on a new request.
+  useLayoutEffect(() => {
+    if (transfer?.kind === "copy") {
+      output.current?.focus();
+      output.current?.select();
+    }
+  }, [transfer]);
+
+  function download(backup: Backup, fromRecovery = false) {
     selection.current++;
     setMessage("");
     const text = JSON.stringify(backup, null, 2);
     // Browsers may silently block downloads. Offer the exact snapshot we tried to save.
     try {
       downloadFile(new Blob([text], { type: "application/json" }), `pomodoro-${backup.createdAt}.json`);
-      setTransfer({ kind: "download", text });
+      setTransfer({ kind: "download", text, fromRecovery });
     } catch {
-      setTransfer({ kind: "copy", text });
+      setTransfer({ kind: "copy", text, fromRecovery });
     }
   }
 
   function closeTransfer() {
     selection.current++;
-    (transfer?.kind === "paste" ? pasteButton : exportButton).current?.focus();
+    if (transfer?.kind === "paste") pasteButton.current?.focus();
+    else if (transfer?.fromRecovery && recoveryButton.current) recoveryButton.current.focus();
+    else exportButton.current?.focus();
     setTransfer(null);
     setMessage("");
   }
@@ -155,7 +167,7 @@ export function LocalBackup({
           <p>已同步浏览器中的进度。刷新或关闭前，可单独导出本页未保存的记录。</p>
           <p>{MODE_NAMES[displaced.mode]} {formatTime(Math.ceil(displaced.remainingMs / 1000))} · 累计 {displaced.rounds} 轮</p>
           <div className="flex flex-wrap gap-3">
-            <Button variant="ghost" onClick={() => download(recovery)}>导出未保存进度</Button>
+            <Button ref={recoveryButton} variant="ghost" onClick={() => download(recovery, true)}>导出未保存进度</Button>
             <button type="button" className="underline cursor-pointer" onClick={() => {
               dismissRecovery();
               if (transfer?.kind !== "paste") setTransfer(null);
@@ -199,7 +211,7 @@ export function LocalBackup({
       {transfer?.kind === "copy" && (
         <div className="mt-3 grid justify-items-start gap-2">
           <p>复制本次导出的全部内容，在目标浏览器选择「粘贴备份」。计时变化后请重新导出。</p>
-          <textarea autoFocus readOnly rows={4} className={textArea} aria-label="备份内容" spellCheck={false}
+          <textarea ref={output} readOnly rows={4} className={textArea} aria-label="备份内容" spellCheck={false}
             onFocus={(event) => event.currentTarget.select()} value={transfer.text} />
           <button type="button" className="underline cursor-pointer" onClick={closeTransfer}>收起备份内容</button>
         </div>
