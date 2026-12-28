@@ -618,6 +618,82 @@ class BackupTest(BrowserTest):
         exported = json.loads(info.value.path().read_bytes())["session"]
         self.assertEqual(exported["durations"], {"focus": 1, "short": 5, "long": 60})
 
+    def test_repreview_pasted_backup_after_completion_still_requires_confirmation(self):
+        self.open_backup()
+        raw = self.download()
+        self.click("开始")
+        self.click("粘贴备份")
+        self.page.get_by_role("textbox", name="粘贴备份内容").fill(raw.decode())
+        self.click("预览备份")
+        self.clock.fast_forward(60_000)
+        confirm = self.page.get_by_role("button", name="确认恢复")
+        confirm.press("Space")
+        retry = self.page.get_by_role("button", name="重新预览")
+        expect(retry).to_be_focused()
+        expect(confirm).to_have_count(0)
+        saved = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
+        self.page.keyboard.down("Enter")
+        self.page.keyboard.down("Enter")
+        self.page.keyboard.up("Enter")
+        expect(retry).to_have_count(0)
+        expect(self.page.get_by_text("恢复后少 1 轮", exact=False)).to_be_visible()
+        expect(self.page.get_by_text("轮数或时长将减少", exact=False)).to_be_visible()
+        self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+        confirm.press("Enter")
+        self.check("01:00", 0)
+        self.click("撤销恢复")
+        self.check("00:00", 1)
+        self.check_today(1, 1)
+
+    def test_repreview_rereads_missed_saves_and_detects_a_second_conflict(self):
+        other = self.miss_storage_events()
+        self.open_backup()
+        raw = self.download()
+        self.select(raw)
+        for minutes in (2, 3):
+            other.get_by_role("slider", name="专注时长").press("ArrowRight")
+            self.click("确认恢复")
+            self.check(f"0{minutes}:00", 0)
+            expect(self.page.get_by_role("button", name="确认恢复")).to_have_count(0)
+            outgoing = json.loads(self.download())["session"]
+            self.assertEqual(outgoing["durations"]["focus"], minutes)
+            other.get_by_role("slider", name="短休时长").press("ArrowRight")
+            self.click("重新预览")
+            expect(self.page.get_by_role("slider", name="短休时长")).to_have_value(str(4 + minutes))
+            self.check(f"0{minutes}:00", 0)
+        self.click("确认恢复")
+        self.check("01:00", 0)
+        self.click("撤销恢复")
+        self.check("03:00", 0)
+        expect(self.page.get_by_role("slider", name="短休时长")).to_have_value("7")
+
+    def test_repreview_is_dismissed_by_cancellation_replacement_or_closing(self):
+        self.open_backup()
+        raw = self.download()
+        retry = self.page.get_by_role("button", name="重新预览")
+        for action in ("escape", "cancel", "close", "paste", "file"):
+            self.select(raw)
+            self.page.get_by_role("slider", name="长休时长").press("ArrowRight")
+            self.click("确认恢复")
+            expect(retry).to_be_visible()
+            if action == "escape":
+                self.page.keyboard.press("Escape")
+                expect(self.page.get_by_role("button", name="选择备份")).to_be_focused()
+            elif action == "cancel":
+                self.click("取消")
+            elif action == "close":
+                self.page.locator("summary").click()
+                self.open_backup()
+            elif action == "paste":
+                self.click("粘贴备份")
+                expect(self.page.get_by_role("textbox", name="粘贴备份内容")).to_have_value("")
+                self.page.keyboard.press("Escape")
+            else:
+                self.select(b"{}")
+                expect(self.page.get_by_text("无法读取这份备份", exact=False)).to_be_visible()
+            expect(retry).to_have_count(0)
+            expect(self.page.get_by_role("button", name="确认恢复")).to_have_count(0)
+
     def test_stale_preview_or_failed_write_cannot_override_newer_progress(self):
         self.open_backup()
         raw = self.download()

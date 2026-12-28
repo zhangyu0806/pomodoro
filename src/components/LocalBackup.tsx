@@ -21,6 +21,9 @@ interface Props {
 }
 
 type Transfer = { kind: "download" | "copy"; text: string; fromRecovery: boolean } | { kind: "paste" };
+// After a conflict retain the validated backup without a confirmation token.
+// Only an explicit new preview may bind it to the latest session.
+type Proposal = { backup: Backup; before: string; blocked?: boolean } | { retry: Backup };
 const textArea = "w-full min-w-0 p-2 type-mono bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[var(--radius-input)]";
 
 function changedDuration({ timer, durations }: Session) {
@@ -69,7 +72,9 @@ export function LocalBackup({
   const undoButton = useFocusFallback(chooseButton);
   const selection = useRef(0);
   const [open, setOpen] = useState(false);
-  const [preview, setPreview] = useState<{ backup: Backup; before: string; blocked?: boolean } | null>(null);
+  const [proposal, setProposal] = useState<Proposal | null>(null);
+  const preview = proposal && "before" in proposal ? proposal : null;
+  const retry = proposal && "retry" in proposal ? proposal.retry : null;
   const [message, setMessage] = useState("");
   const [undo, setUndo] = useState<RestorePoint | null>(null);
   const [transfer, setTransfer] = useState<Transfer | null>(null);
@@ -97,9 +102,9 @@ export function LocalBackup({
   // not pull someone back here after they return to the timer.
   useLayoutEffect(() => {
     const result = feedback.current;
-    if (!message || !result || leftBackupPanel(result)) return;
+    if ((!message && !retry) || !result || leftBackupPanel(result)) return;
     result.scrollIntoView({ block: "nearest" });
-  }, [message, preview]);
+  }, [message, proposal, retry]);
 
   function download(backup: Backup, fromRecovery = false) {
     selection.current++;
@@ -126,7 +131,7 @@ export function LocalBackup({
   async function choose(file: Blob) {
     const request = ++selection.current;
     const before = reviewSnapshot();
-    setPreview(null);
+    setProposal(null);
     setMessage("");
     const backup = await readBackup(file);
     if (request !== selection.current) return;
@@ -134,12 +139,19 @@ export function LocalBackup({
     if (backup) {
       if (transfer?.kind === "paste" && !leftBackupPanel(input.current)) chooseButton.current?.focus();
       setTransfer(null);
-      setPreview({ backup, before });
+      setProposal({ backup, before });
     }
   }
 
   function closePreview() {
-    setPreview(null);
+    setProposal(null);
+    setMessage("");
+    chooseButton.current?.focus();
+  }
+
+  function repreview() {
+    if (!retry) return;
+    setProposal({ backup: retry, before: reviewSnapshot() });
     setMessage("");
     chooseButton.current?.focus();
   }
@@ -148,14 +160,18 @@ export function LocalBackup({
     if (!preview) return;
     const restored = applyBackup(preview.backup.session, preview.before, temporary);
     if (restored === "unavailable") {
-      setPreview({ ...preview, blocked: true });
+      setProposal({ ...preview, blocked: true });
       setMessage("本机存储不可用，未恢复备份。可以重试或仅在本页恢复。");
       return;
     }
-    if (restored && restored.after !== snapshot) setUndo(restored);
+    if (!restored) {
+      setProposal({ retry: preview.backup });
+      setMessage("");
+      return;
+    }
+    if (restored.after !== snapshot) setUndo(restored);
     closePreview();
-    if (!restored) setMessage("进度已变更，未恢复备份。请重新预览。");
-    else setMessage(temporary ? "备份已恢复到本页。刷新或关闭前请导出备份。" : "已恢复时长、进度和专注统计。");
+    setMessage(temporary ? "备份已恢复到本页。刷新或关闭前请导出备份。" : "已恢复时长、进度和专注统计。");
   }
 
   function undoRestore() {
@@ -194,7 +210,7 @@ export function LocalBackup({
         if (transfer && transfer.kind !== "download") {
           event.preventDefault();
           closeTransfer();
-        } else if (preview) {
+        } else if (proposal) {
           event.preventDefault();
           closePreview();
         }
@@ -204,7 +220,7 @@ export function LocalBackup({
         if (!event.currentTarget.open) {
           selection.current++;
           setTransfer(null);
-          setPreview(null);
+          setProposal(null);
           setMessage("");
         }
       }}
@@ -239,6 +255,7 @@ export function LocalBackup({
             onClick={() => {
               if (transfer?.kind === "paste") return closeTransfer();
               selection.current++;
+              setProposal(null);
               setMessage("");
               setTransfer({ kind: "paste" });
             }}>
@@ -323,7 +340,7 @@ export function LocalBackup({
         )}
         <div ref={feedback} className="grid gap-2 scroll-my-2 empty:hidden mt-2">
           {message && <p>{message}</p>}
-          {!preview && undo && undo.after === snapshot && (
+          {!proposal && undo && undo.after === snapshot && (
             <div className="grid justify-items-start gap-2">
               <p>刷新页面或更改计时与时长前可撤销。原先运行中的计时将恢复为暂停。</p>
               <Button ref={undoButton} variant="ghost" onClick={undoRestore}>撤销恢复</Button>
@@ -332,11 +349,13 @@ export function LocalBackup({
           {preview && offerTemporary && (
             <p>仅在本页恢复不会改动本机存档或其他窗口。刷新或关闭后，本页进度会丢失。</p>
           )}
-          {preview && (
+          {retry && <p>进度已变更，未恢复备份。请重新预览，核对最新进度。</p>}
+          {proposal && (
             <div className="flex flex-wrap gap-2 narrow:[&>button]:px-2">
               <Button variant="ghost" onClick={closePreview}>取消</Button>
-              {!pageOnly && <Button variant="cta" onClick={() => confirm(false)}>确认恢复</Button>}
-              {offerTemporary && (
+              {retry && <Button autoFocus variant="ghost" onClick={repreview}>重新预览</Button>}
+              {preview && !pageOnly && <Button variant="cta" onClick={() => confirm(false)}>确认恢复</Button>}
+              {preview && offerTemporary && (
                 <Button variant={pageOnly ? "cta" : "ghost"} onClick={() => confirm(true)}>仅在本页恢复</Button>
               )}
             </div>
