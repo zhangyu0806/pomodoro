@@ -311,7 +311,7 @@ export function LocalBackup({
       <p className="mt-2 text-[var(--color-text-muted)]">
         文件保存在本机。导出时会保存剩余时间，原计时继续，恢复后保持暂停。
       </p>
-      <div className="flex flex-wrap gap-2 mt-3">
+      <div data-backup-actions={proposal ? "" : undefined} className="flex flex-wrap gap-2 mt-3 narrow:[&>button]:px-2">
         <Button ref={exportButton} variant="ghost" onClick={() => download(createBackup(sessionForExport()))}>导出备份</Button>
         <Button ref={chooseButton} className="scroll-my-2" variant="ghost" onClick={() => picker.current?.click()}>选择备份</Button>
         {!preview && (
@@ -406,7 +406,7 @@ export function LocalBackup({
           )}
           {retry && <p>进度已变更，未恢复备份。请重新预览，核对最新进度。</p>}
           {proposal && (
-            <div className="flex flex-wrap gap-2 narrow:[&>button]:px-2">
+            <div data-backup-actions="" className="flex flex-wrap gap-2 [&>button]:scroll-my-2 narrow:[&>button]:px-2">
               <Button variant="ghost" onClick={closePreview}>取消</Button>
               {retry && <Button autoFocus variant="ghost" onClick={repreview}>重新预览</Button>}
               {preview && !pageOnly && <Button variant="cta" onClick={() => confirm(false)}>确认恢复</Button>}

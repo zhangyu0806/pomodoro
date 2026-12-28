@@ -7,6 +7,37 @@ interface Props {
   action: RefObject<HTMLButtonElement | null>;
 }
 
+function clearPlacement(element: HTMLElement) {
+  element.removeAttribute("data-beside");
+  element.style.left = "";
+  element.style.maxWidth = "";
+}
+
+// In a short backup preview both screen edges may contain a decision or
+// a day's totals. Use the space beside a visible action without moving it.
+function besideBackup(element: HTMLElement, top: number, bottom: number) {
+  const viewport = window.visualViewport;
+  const left = viewport?.offsetLeft ?? 0;
+  const right = left + (viewport?.width ?? document.documentElement.clientWidth);
+  for (const button of document.querySelectorAll("[data-backup-actions] > button:last-of-type")) {
+    const row = button.getBoundingClientRect();
+    if (!row.width || row.top < top || row.bottom > bottom || row.right < left) continue;
+    const space = right - row.right - 16;
+    if (space < 64) continue;
+    element.setAttribute("data-beside", "");
+    element.style.left = `${row.right + 8}px`;
+    element.style.maxWidth = `${space}px`;
+    const height = element.offsetHeight;
+    if (height <= row.height + 4 && element.scrollWidth <= element.clientWidth) {
+      const center = row.top + (row.height - height) / 2;
+      element.style.top = `${Math.max(top, Math.min(bottom - height, center))}px`;
+      return true;
+    }
+  }
+  clearPlacement(element);
+  return false;
+}
+
 // The tab title may be hidden on a phone. Give someone reading history or
 // editing settings a way back without moving their focus or scroll position.
 export function CompletionReturn({ status, label, action }: Props) {
@@ -25,14 +56,16 @@ export function CompletionReturn({ status, label, action }: Props) {
         const rect = node?.getBoundingClientRect();
         return rect && rect.top >= top && rect.bottom <= bottom;
       };
-      // Once seen, scrolling away from the timer should not bring it back.
-      if (seen(label.current) || seen(action.current)) {
+      const focused = document.activeElement;
+      const inside = element.contains(focused);
+      // A resize may expose the timer for a single layout. Never remove the
+      // action under keyboard focus and send the user away from their review.
+      if (!inside && (seen(label.current) || seen(action.current))) {
         setVisible(false);
         return;
       }
-      const focused = document.activeElement;
+      if (besideBackup(element, top, bottom)) return;
       // Hold keyboard focus in place unless a resize has put it offscreen.
-      const inside = element.contains(focused);
       if (inside && seen(element)) return;
       const field = !inside && focused && focused !== document.body && focused.getBoundingClientRect();
       // On a short screen neither edge may fit the full button beside a
@@ -47,6 +80,7 @@ export function CompletionReturn({ status, label, action }: Props) {
       element.style.top = `${atTop ? top + inset : bottom - height - inset}px`;
     };
     const resize = () => {
+      clearPlacement(element);
       element.removeAttribute("data-tight");
       normalHeight = element.offsetHeight;
       place();
@@ -71,7 +105,12 @@ export function CompletionReturn({ status, label, action }: Props) {
     window.addEventListener("focusin", place, { signal });
     viewport?.addEventListener("scroll", place, { signal });
     viewport?.addEventListener("resize", place, { signal });
+    // A preview can open or close without scrolling or changing focus.
+    const backup = document.getElementById("local-backup");
+    const observer = new ResizeObserver(place);
+    if (backup) observer.observe(backup);
     return () => {
+      observer.disconnect();
       controller.abort();
       window.clearTimeout(timeout);
     };

@@ -562,6 +562,66 @@ class BackupTest(BrowserTest):
         expect(warning).to_have_count(0)
         self.check_today(1, 1)
 
+    def compare_during_completion(self, width, height, preview_first):
+        self.page.set_viewport_size({"width": width, "height": height})
+        self.open_backup()
+        copy = json.loads(self.download())
+        timer = copy["session"]["timer"]
+        timer.update(rounds=30, daily={"day": "2026-1-1", "rounds": 8, "minutes": 365})
+        self.select(json.dumps(copy).encode())
+        self.click("确认恢复")
+        self.click("开始")
+        self.click("粘贴备份")
+        timer.update(rounds=28, daily={"day": "2026-1-1", "rounds": 6, "minutes": 280})
+        self.page.get_by_role("textbox", name="粘贴备份内容").fill(json.dumps(copy))
+        if preview_first:
+            self.click("预览备份")
+            expect(self.page.get_by_role("button", name="确认恢复")).to_be_visible()
+        self.clock.fast_forward(60_000)
+        back = self.page.get_by_role("button", name="专注已完成，回到计时")
+        expect(back).to_be_in_viewport(ratio=1)
+        if not preview_first:
+            self.click("预览备份")
+        choose = self.page.get_by_role("button", name="选择备份")
+        expect(choose).to_be_focused()
+        expect(choose).to_be_in_viewport(ratio=1)
+        expect(back).to_be_in_viewport(ratio=1)
+        self.check_today(9, 366)
+        return back
+
+    def test_completion_return_leaves_the_restore_choice_clickable(self):
+        self.compare_during_completion(375, 375, preview_first=False)
+        confirm = self.page.get_by_role("button", name="确认恢复")
+        expect(confirm).to_be_in_viewport(ratio=1)
+        box = confirm.bounding_box()
+        self.page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        self.check_today(6, 280)
+        self.click("撤销恢复")
+        self.check_today(9, 366)
+
+    def test_completion_return_does_not_cover_the_open_daily_comparison(self):
+        back = self.compare_during_completion(320, 300, preview_first=True)
+        day = self.page.get_by_role("listitem").filter(has_text="1月1日 原有")
+        expect(day).to_be_in_viewport(ratio=1)
+        row, notice = day.bounding_box(), back.bounding_box()
+        self.assertTrue(notice["y"] + notice["height"] <= row["y"] or
+                        notice["y"] >= row["y"] + row["height"])
+        back.focus()
+        # Resizing with large text can expose the clock for a single layout.
+        self.page.get_by_role("status").evaluate("""el => {
+            el.scrollIntoView({block: 'center'});
+            window.dispatchEvent(new Event('resize'));
+        }""")
+        expect(back).to_be_focused()
+        confirm = self.page.get_by_role("button", name="确认恢复")
+        confirm.evaluate("el => el.scrollIntoView({block:'end'})")
+        expect(confirm).to_be_in_viewport(ratio=1)
+        expect(back).to_be_in_viewport(ratio=1)
+        expect(back).to_be_focused()
+        back.click()
+        expect(self.page.get_by_role("button", name="开始短休")).to_be_focused()
+        self.check_today(9, 366)
+
     def test_text_preview_follows_midnight_and_does_not_invent_missing_days(self):
         self.click("开始")
         self.clock.fast_forward(60_000)

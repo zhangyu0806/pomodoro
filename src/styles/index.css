@@ -35,6 +35,21 @@
   line-height: 1;
 }
 
+.completion-return[data-beside] {
+  translate: none;
+}
+.completion-return[data-beside] > button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  padding: 0 4px;
+  min-height: 2rem;
+  line-height: 1.2;
+  column-gap: 4px;
+}
+.completion-return[data-beside] span { text-wrap: balance; }
+.completion-return[data-beside] .underline { display: none; }
+.completion-return[data-beside] svg { display: block; }
+
 /* Leave an edge for the return action even when the text is enlarged. */
 details textarea {
   max-height: max(3rem, 100svh - max(3rem, 64px));
