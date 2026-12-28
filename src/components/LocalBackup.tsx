@@ -49,6 +49,11 @@ function backupControlDuringEdit(target: EventTarget) {
   }
 }
 
+function leftBackupPanel(element: HTMLElement | null) {
+  const active = document.activeElement;
+  return active && active !== document.body && !element?.closest("details")?.contains(active);
+}
+
 export function LocalBackup({
   totals, week, saveStatus, sessionForExport, snapshot, reviewSnapshot, applyBackup, recovery, dismissRecovery,
 }: Props) {
@@ -60,6 +65,7 @@ export function LocalBackup({
   const input = useRef<HTMLTextAreaElement>(null);
   const output = useRef<HTMLTextAreaElement>(null);
   const chooseButton = useRef<HTMLButtonElement>(null);
+  const feedback = useRef<HTMLDivElement>(null);
   const undoButton = useFocusFallback(chooseButton);
   const selection = useRef(0);
   const [open, setOpen] = useState(false);
@@ -86,6 +92,14 @@ export function LocalBackup({
     if (transfer.kind === "copy") field?.select();
     field?.scrollIntoView({ block: "center" });
   }, [transfer]);
+
+  // Keep the result and its next action together. A slow file read should
+  // not pull someone back here after they return to the timer.
+  useLayoutEffect(() => {
+    const result = feedback.current;
+    if (!message || !result || leftBackupPanel(result)) return;
+    result.scrollIntoView({ block: "nearest" });
+  }, [message, preview]);
 
   function download(backup: Backup, fromRecovery = false) {
     selection.current++;
@@ -118,7 +132,7 @@ export function LocalBackup({
     if (request !== selection.current) return;
     setMessage(backup ? "" : "无法读取这份备份，请检查番茄钟 JSON 内容是否完整。");
     if (backup) {
-      if (transfer?.kind === "paste") chooseButton.current?.focus();
+      if (transfer?.kind === "paste" && !leftBackupPanel(input.current)) chooseButton.current?.focus();
       setTransfer(null);
       setPreview({ backup, before });
     }
@@ -259,6 +273,11 @@ export function LocalBackup({
           {/* One extra character ensures a truncated oversized paste still fails validation. */}
           <textarea ref={input} rows={4} className={textArea} aria-label="粘贴备份内容"
             spellCheck={false} autoComplete="off" autoCapitalize="none" autoCorrect="off"
+            onChange={() => {
+              // A read of the previous draft may still be pending.
+              selection.current++;
+              setMessage("");
+            }}
             maxLength={MAX_BACKUP_BYTES + 1} placeholder="在此粘贴完整的番茄钟 JSON 备份" />
           <Button variant="ghost" onClick={() => {
             if (input.current) void choose(new Blob([input.current.value]));
@@ -266,13 +285,6 @@ export function LocalBackup({
         </div>
       )}
       <div aria-live="polite">
-        {message && <p className="mt-3">{message}</p>}
-        {!preview && undo && undo.after === snapshot && (
-          <div className="mt-3 grid justify-items-start gap-2">
-            <p>刷新页面或更改计时与时长前可撤销。原先运行中的计时将恢复为暂停。</p>
-            <Button ref={undoButton} variant="ghost" onClick={undoRestore}>撤销恢复</Button>
-          </div>
-        )}
         {preview && incoming && stats && (
           <div className="mt-3 grid gap-2">
             <p>{new Date(preview.backup.createdAt).toLocaleString("zh-CN")} · 累计 {incoming.timer.rounds} 轮</p>
@@ -307,18 +319,29 @@ export function LocalBackup({
               {incoming.timer.rounds < totals.rounds && `，恢复后少 ${totals.rounds - incoming.timer.rounds} 轮`}）。
               需要保留原记录时，请先导出备份。
             </p>
-            {offerTemporary && (
-              <p>选择「仅在本页恢复」不会改动本机存档或其他窗口的计时。刷新或关闭后，本页进度会丢失。</p>
-            )}
-            <div className="flex flex-wrap gap-2">
+          </div>
+        )}
+        <div ref={feedback} className="grid gap-2 scroll-my-2 empty:hidden mt-2">
+          {message && <p>{message}</p>}
+          {!preview && undo && undo.after === snapshot && (
+            <div className="grid justify-items-start gap-2">
+              <p>刷新页面或更改计时与时长前可撤销。原先运行中的计时将恢复为暂停。</p>
+              <Button ref={undoButton} variant="ghost" onClick={undoRestore}>撤销恢复</Button>
+            </div>
+          )}
+          {preview && offerTemporary && (
+            <p>仅在本页恢复不会改动本机存档或其他窗口。刷新或关闭后，本页进度会丢失。</p>
+          )}
+          {preview && (
+            <div className="flex flex-wrap gap-2 narrow:[&>button]:px-2">
               <Button variant="ghost" onClick={closePreview}>取消</Button>
               {!pageOnly && <Button variant="cta" onClick={() => confirm(false)}>确认恢复</Button>}
               {offerTemporary && (
                 <Button variant={pageOnly ? "cta" : "ghost"} onClick={() => confirm(true)}>仅在本页恢复</Button>
               )}
             </div>
-          </div>
-        )}
+          )}
+        </div>
       </div>
     </details>
   );

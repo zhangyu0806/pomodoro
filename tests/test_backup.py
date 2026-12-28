@@ -648,6 +648,49 @@ class BackupTest(BrowserTest):
         self.check("24:13", 1)
         expect(self.page.get_by_role("note")).to_have_count(0)
 
+    def test_invalid_paste_feedback_keeps_the_draft_and_preview_control_in_view(self):
+        self.page.set_viewport_size({"width": 375, "height": 667})
+        self.open_backup()
+        self.click("粘贴备份")
+        field = self.page.get_by_role("textbox", name="粘贴备份内容")
+        field.fill('{"incomplete":')
+        button = self.page.get_by_role("button", name="预览备份")
+        button.press("Enter")
+        expect(self.page.get_by_text("无法读取这份备份", exact=False)).to_be_in_viewport(ratio=1)
+        expect(button).to_be_focused()
+        expect(button).to_be_in_viewport(ratio=1)
+        expect(field).to_have_value('{"incomplete":')
+        expect(self.page.get_by_role("button", name="确认恢复")).to_have_count(0)
+        self.check("01:00", 0)
+
+    def test_short_screen_shows_write_failure_and_alternatives_then_undo(self):
+        self.page.set_viewport_size({"width": 480, "height": 260})
+        self.open_backup()
+        raw = self.download()
+        self.click("恢复默认时长")
+        self.select(raw)
+        self.page.evaluate("""() => {
+            const set = Storage.prototype.setItem;
+            window.reconnect = () => { Storage.prototype.setItem = set; };
+            Storage.prototype.setItem = () => { throw new Error('full'); };
+        }""")
+        confirm = self.page.get_by_role("button", name="确认恢复")
+        confirm.press("Enter")
+        expect(self.page.get_by_text("未恢复备份", exact=False)).to_be_in_viewport(ratio=1)
+        expect(self.page.get_by_role("button", name="仅在本页恢复")).to_be_in_viewport(ratio=1)
+        expect(confirm).to_be_focused()
+        expect(confirm).to_be_in_viewport(ratio=1)
+        self.check("25:00", 0)
+        self.page.evaluate("reconnect()")
+        confirm.press("Enter")
+        expect(self.page.get_by_text("已恢复时长", exact=False)).to_be_in_viewport(ratio=1)
+        undo = self.page.get_by_role("button", name="撤销恢复")
+        expect(undo).to_be_in_viewport(ratio=1)
+        self.check("01:00", 0)
+        undo.press("Space")
+        expect(self.page.get_by_text("已撤销恢复", exact=False)).to_be_in_viewport(ratio=1)
+        self.check("25:00", 0)
+
     def test_failed_restore_offers_page_only_without_replacing_another_save(self):
         self.open_backup()
         raw = self.download()
@@ -1064,6 +1107,53 @@ class BackupTest(BrowserTest):
         self.page.reload()
         self.check_today(1, 1)
         self.check("00:00", 1)
+
+    def start_slow_paste(self):
+        self.open_backup()
+        raw = self.download()
+        self.click("粘贴备份")
+        field = self.page.get_by_role("textbox", name="粘贴备份内容")
+        field.fill(raw.decode())
+        self.page.evaluate("""() => {
+            const read = Blob.prototype.text;
+            Blob.prototype.text = function() {
+                Blob.prototype.text = read;
+                return new Promise(resolve => {
+                    window.finishPaste = () => read.call(this).then(resolve);
+                });
+            };
+        }""")
+        self.click("预览备份")
+        self.page.wait_for_function("typeof finishPaste === 'function'")
+        return field, raw
+
+    def test_slow_paste_cannot_replace_a_new_draft_with_an_old_preview(self):
+        field, raw = self.start_slow_paste()
+        newer = json.loads(raw)
+        newer["session"]["durations"]["short"] = 8
+        draft = json.dumps(newer)
+        field.fill(draft)
+        self.page.evaluate("finishPaste()")
+        expect(field).to_be_focused()
+        expect(field).to_have_value(draft)
+        expect(self.page.get_by_role("button", name="确认恢复")).to_have_count(0)
+        self.click("预览备份")
+        expect(self.page.get_by_text("短休 8 分钟", exact=True)).to_be_visible()
+        self.click("取消")
+        expect(self.page.get_by_role("slider", name="短休时长")).to_have_value("5")
+
+    def test_slow_paste_does_not_pull_focus_away_from_the_timer(self):
+        self.page.set_viewport_size({"width": 375, "height": 667})
+        self.start_slow_paste()
+        start = self.page.get_by_role("button", name="开始", exact=True)
+        start.focus()
+        start.evaluate("button => button.scrollIntoView({block: 'center'})")
+        before = self.page.evaluate("scrollY")
+        self.page.evaluate("finishPaste()")
+        expect(self.page.get_by_role("button", name="确认恢复")).to_have_count(1)
+        expect(start).to_be_focused()
+        self.assertEqual(self.page.evaluate("scrollY"), before)
+        self.check("01:00", 0)
 
     def test_slow_file_cannot_replace_a_newer_selection_or_reopen_a_preview(self):
         self.open_backup()
