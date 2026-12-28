@@ -13,10 +13,11 @@ export default function App() {
   const timerDisplay = useRef<HTMLSpanElement>(null);
   const focusDuration = useRef<HTMLInputElement>(null);
   const {
-    mode, rounds, running, paused, deadline, pausedMs, durations, switchMode, toggleTimer, setDuration, remaining, progress,
+    mode, totals, running, paused, deadline, pausedMs, durations, switchMode, toggleTimer, setDuration, remaining, progress,
     nextMode, startNext, discarded, undoDiscard, resetDurations, durationChanged, hasCustomDurations, week, saveStatus,
     sessionForExport, snapshot, syncSnapshot, checkFileSession, applyBackup, recovery, dismissRecovery,
   } = useTimer();
+  const { rounds } = totals;
   const time = formatTime(remaining);
   const finished = remaining === 0;
   const name = MODE_NAMES[mode];
@@ -212,7 +213,7 @@ export default function App() {
           ))}
         </div>
         <LocalBackup
-          rounds={rounds} week={week} saveStatus={saveStatus} sessionForExport={sessionForExport} snapshot={snapshot}
+          totals={totals} week={week} saveStatus={saveStatus} sessionForExport={sessionForExport} snapshot={snapshot}
           reviewSnapshot={reviewLocalData} applyBackup={applyBackup}
           recovery={recovery} dismissRecovery={dismissRecovery}
         />

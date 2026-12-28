@@ -1,14 +1,14 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { createBackup, MAX_BACKUP_BYTES, readBackup, type Backup, type RestorePoint, type RestoreResult } from "../backup";
 import { downloadFile } from "../download";
-import { previewHistory, type FocusDay } from "../history";
+import { previewHistory, type FocusDay, type Totals } from "../history";
 import { formatTime, MODES, MODE_NAMES, type Session } from "../session";
 import type { SaveStatus } from "../storage";
 import { Button } from "./Button";
 import { OfflineStatus } from "./OfflineStatus";
 
 interface Props {
-  rounds: number;
+  totals: Totals;
   saveStatus: SaveStatus;
   week: FocusDay[];
   sessionForExport: () => Session;
@@ -23,7 +23,7 @@ type Transfer = { kind: "download" | "copy"; text: string } | { kind: "paste" };
 const textArea = "w-full min-w-0 p-2 type-mono bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[var(--radius-input)]";
 
 export function LocalBackup({
-  rounds, week, saveStatus, sessionForExport, snapshot, reviewSnapshot, applyBackup, recovery, dismissRecovery,
+  totals, week, saveStatus, sessionForExport, snapshot, reviewSnapshot, applyBackup, recovery, dismissRecovery,
 }: Props) {
   const picker = useRef<HTMLInputElement>(null);
   const exportButton = useRef<HTMLButtonElement>(null);
@@ -112,7 +112,7 @@ export function LocalBackup({
   const incoming = preview?.backup.session;
   const pageOnly = saveStatus === "temporary";
   const offerTemporary = saveStatus !== "saved" || preview?.blocked;
-  const stats = incoming && previewHistory(week, incoming.timer);
+  const stats = incoming && previewHistory(week, totals, incoming.timer);
   const changedMode = incoming && incoming.timer.durationMs !== incoming.durations[incoming.timer.mode] * 60_000
     ? incoming.timer.mode : null;
   const displaced = recovery?.session.timer;
@@ -241,8 +241,22 @@ export function LocalBackup({
             {stats.reducedDays > 0 && (
               <p className="font-medium">恢复后，近 7 天中有 {stats.reducedDays} 天的专注轮数或时长将减少。</p>
             )}
+            {stats.outside.length > 0 && (
+              <div>
+                <p className="font-medium">近 7 天以外，以下日期的记录会减少或缺失。</p>
+                <ul className="grid gap-1">
+                  {stats.outside.map(({ before, after }) => (
+                    <li key={before.day}>
+                      {before.day} 原有 {before.rounds} 轮 · {before.minutes} 分钟，
+                      {after ? `恢复后 ${after.rounds} 轮 · ${after.minutes} 分钟` : "备份没有这天的明细"}。
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             <p>
-              {pageOnly ? "恢复将替换本页" : "「确认恢复」将替换本机"}的计时、时长和统计（当前累计 {rounds} 轮）。
+              {pageOnly ? "恢复将替换本页" : "「确认恢复」将替换本机"}的计时、时长和统计（当前累计 {totals.rounds} 轮
+              {incoming.timer.rounds < totals.rounds && `，恢复后少 ${totals.rounds - incoming.timer.rounds} 轮`}）。
               需要保留原记录时，请先导出备份。
             </p>
             {offerTemporary && (

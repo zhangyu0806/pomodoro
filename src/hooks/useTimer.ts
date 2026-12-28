@@ -79,7 +79,8 @@ export function useTimer() {
   const reschedule = useRef<((now: number, target: number | null) => void) | null>(null);
   const { mode, deadline, remainingMs, durationMs, rounds, daily, history } = timer;
   const readClock = useMemo(() => trackDeadline(deadline), [deadline]);
-  const week = useMemo(() => recentDays(today, { rounds, daily, history }), [today, rounds, daily, history]);
+  const totals = useMemo(() => ({ rounds, daily, history }), [rounds, daily, history]);
+  const week = useMemo(() => recentDays(today, totals), [today, totals]);
   const running = deadline !== null;
   const paused = isPaused(timer);
   const nextMode: Mode = mode !== "focus" ? "focus"
@@ -343,7 +344,7 @@ export function useTimer() {
   }, [deadline, readClock, sync, pageOnly]);
 
   return {
-    mode, rounds, running, paused, durations, switchMode, toggleTimer, setDuration, resetDurations, saveStatus,
+    mode, totals, running, paused, durations, switchMode, toggleTimer, setDuration, resetDurations, saveStatus,
     week, sessionForExport, snapshot, syncSnapshot, checkFileSession, applyBackup,
     recovery, dismissRecovery: () => setRecovery(null),
     nextMode, startNext, discarded, undoDiscard, durationChanged: durations[mode] * 60_000 !== durationMs,

@@ -75,10 +75,13 @@ export function sumDays(days: FocusDay[]) {
   };
 }
 
-// Compare the calendar days currently on screen, even for an older backup.
-export function previewHistory(week: FocusDay[], incoming: Totals) {
+// The seven retained records may span more than the seven visible calendar days.
+export function previewHistory(week: FocusDay[], current: Totals, incoming: Totals) {
   const records = recorded(incoming);
   const next = week.map(({ day }) => recordOn(records, day));
-  const reduced = next.filter((day, i) => day.rounds < week[i].rounds || day.minutes < week[i].minutes);
-  return { today: next[0], ...sumDays(next), reducedDays: reduced.length };
+  const reduced = recorded(current)
+    .map(before => ({ before, after: records.find(entry => entry.day === before.day) }))
+    .filter(({ before, after }) => !after || after.rounds < before.rounds || after.minutes < before.minutes);
+  const outside = reduced.filter(({ before }) => !week.some(entry => entry.day === before.day));
+  return { today: next[0], ...sumDays(next), reducedDays: reduced.length - outside.length, outside };
 }
