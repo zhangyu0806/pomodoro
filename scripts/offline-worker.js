@@ -3,18 +3,24 @@ const scope = self.registration.scope;
 const prefix = `pomodoro:${scope}:`;
 const cacheName = prefix + build.version;
 const absolute = (path) => new URL(path, scope).href;
-const assets = new Set([...build.shell, ...build.fonts].map(absolute));
-const reload = (file) => new Request(absolute(file), { cache: "reload", integrity: build.integrity[file] });
+const assets = new Map([...build.shell, ...build.optional].map((file) => [absolute(file), file]));
+const reload = (file, signal) => new Request(absolute(file), { cache: "reload", integrity: build.integrity[file], signal });
 
-async function cacheFonts(cache) {
-  // A missing optional font should not make the timer unavailable offline.
-  await Promise.allSettled(build.fonts.map((file) => cache.add(reload(file))));
+async function cacheOptional(cache) {
+  // Missing or stalled installation metadata and fonts must not block the timer.
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 2500);
+  try {
+    await Promise.allSettled(build.optional.map((file) => cache.add(reload(file, controller.signal))));
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 async function install() {
   const cache = await caches.open(cacheName);
-  await cache.addAll(build.shell.map(reload));
-  await cacheFonts(cache);
+  await cache.addAll(build.shell.map((file) => reload(file)));
+  await cacheOptional(cache);
 }
 
 let pendingEntry;
@@ -35,7 +41,7 @@ function repairEntry(key, response, bytes) {
   pendingEntry = write;
   return write.then((cache) => {
     if (pendingEntry === write) pendingEntry = undefined;
-    if (cache) return cacheFonts(cache);
+    if (cache) return cacheOptional(cache);
   });
 }
 
@@ -120,7 +126,7 @@ async function navigate(request, key) {
   }
   // A second, now offline, navigation can arrive before the first one's
   // verified write finishes. Never delay a healthy network response or wait
-  // for optional fonts, and keep the retry page available if storage hangs.
+  // for optional assets, and keep the retry page available if storage hangs.
   if (response.status === 503 && previous &&
       missing?.every((file) => file === "index.html" || file.endsWith(".css"))) {
     let timeout;
@@ -137,8 +143,8 @@ async function navigate(request, key) {
 async function serve(request, key) {
   const cached = await caches.match(key, { cacheName }).catch(() => undefined);
   if (cached) return cached;
-  // Repair an evicted script or style without delaying the cached entry page.
-  const file = build.shell.find((path) => absolute(path) === key);
+  // Repair an evicted asset without delaying the cached entry page.
+  const file = assets.get(key);
   if (file && request.mode !== "navigate") {
     const response = await fetch(reload(file));
     if (response.ok) {

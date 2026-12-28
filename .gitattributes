@@ -2,3 +2,5 @@ scripts/*.sh text eol=lf
 # These sources pass through to the offline version and integrity checks.
 index.html text eol=lf
 scripts/offline-worker.js text eol=lf
+public/manifest.webmanifest text eol=lf
+public/timer.svg text eol=lf

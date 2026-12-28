@@ -12,9 +12,10 @@ export function standalone(): Plugin {
       if (entry?.type !== "asset" || typeof entry.source !== "string") {
         this.error("Missing HTML entry for the standalone timer");
       }
-      // No font files or links to optional local fonts travel with the portable copy.
+      // Installation metadata and optional fonts are only for the website.
       const html = entry.source
         .replace("<html ", "<html data-standalone ")
+        .replace(/\s*<link rel="(?:manifest|icon)"[^>]*>/g, "")
         .replace(/<style\b[^>]*data-local-fonts[^>]*>[^]*?<\/style>/gi, "")
         .replace(/<script\b[^>]*\bsrc="\.\/([^"]+)"[^>]*><\/script>/g, (_, path) => {
           const script = bundle[path];

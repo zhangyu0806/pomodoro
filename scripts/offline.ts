@@ -34,12 +34,13 @@ export function offline(fonts: string[]): Plugin {
         .replace("<html ", "<html data-deferred-styles ")
         .replaceAll('<link rel="stylesheet"', '<link rel="stylesheet" media="not all"');
       integrity["index.html"] = digest(entry.source);
-      for (const file of fonts) {
+      const optional = ["manifest.webmanifest", "timer.svg", ...fonts];
+      for (const file of optional) {
         const content = readFileSync(new URL(`../public/${file}`, import.meta.url));
         integrity[file] = digest(content);
       }
       const version = createHash("sha256").update(worker).update(JSON.stringify(integrity)).digest("hex");
-      const manifest = { version, shell, fonts, integrity };
+      const manifest = { version, shell, optional, integrity };
       this.emitFile({
         type: "asset",
         fileName: "sw.js",

@@ -1,0 +1,17 @@
+{
+  "name": "番茄钟",
+  "short_name": "番茄钟",
+  "lang": "zh-CN",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#faf5ea",
+  "theme_color": "#faf5ea",
+  "icons": [
+    {
+      "src": "./timer.svg",
+      "type": "image/svg+xml",
+      "sizes": "any"
+    }
+  ]
+}

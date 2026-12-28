@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import errno
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 import os
 from pathlib import Path
 import random
@@ -20,6 +21,7 @@ from playwright.sync_api import expect, sync_playwright
 
 DIST = Path(__file__).resolve().parents[1] / "dist"
 TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css",
+         ".webmanifest": "application/manifest+json", ".svg": "image/svg+xml",
          ".js": "text/javascript", ".woff2": "font/woff2"}
 
 
@@ -146,6 +148,56 @@ class OfflineTest(unittest.TestCase):
         if ready:
             expect(self.page.get_by_role("button", name="下载单文件版")).to_have_count(0)
         self.page.locator("summary").click()
+
+    def test_install_metadata_works_offline_under_the_timer_directory(self):
+        self.load()
+        for rel, filename in (("manifest", "manifest.webmanifest"), ("icon", "timer.svg")):
+            link = self.page.locator(f'link[rel="{rel}"]')
+            self.assertEqual(link.evaluate("el => el.href"), self.base + filename)
+        self.assertNotIn("/favicon.ico", self.site.requests)
+        self.stop_site()
+        self.page.reload()
+        expect(self.page.get_by_role("timer")).to_have_text("25:00")
+        fetch = "path => fetch(path).then(r => r.text())"
+        data = self.page.evaluate(fetch, "./manifest.webmanifest")
+        self.assertEqual(data, (DIST / "manifest.webmanifest").read_text(encoding="utf-8"))
+        manifest = json.loads(data)
+        self.assertEqual(manifest["name"], "番茄钟")
+        self.assertEqual(manifest["display"], "standalone")
+        self.assertEqual(manifest["scope"], "./")
+        self.assertEqual(manifest["start_url"], "./")
+        self.assertNotIn("id", manifest)  # Use the start URL, including the subdirectory.
+        self.assertEqual(manifest["icons"][0]["src"], "./timer.svg")
+        icon = self.page.evaluate(fetch, manifest["icons"][0]["src"])
+        self.assertEqual(icon, (DIST / "timer.svg").read_text(encoding="utf-8"))
+        self.assertTrue(self.page.evaluate("""async () => {
+            const image = new Image();
+            image.src = './timer.svg';
+            await image.decode();
+            return image.naturalWidth > 0;
+        }"""))
+
+    def test_install_metadata_is_optional_for_the_offline_timer(self):
+        for name in ("manifest.webmanifest", "timer.svg"):
+            del self.site.files["/pomodoro/" + name]
+        self.load()
+        self.check_offline_status(True)
+        self.page.get_by_role("button", name="开始", exact=True).click()
+        self.stop_site()
+        self.page.reload()
+        expect(self.page.get_by_role("status")).to_have_text("专注中")
+
+    def test_stalled_install_metadata_cannot_hold_up_offline_readiness(self):
+        self.site.blocked_path = "/pomodoro/manifest.webmanifest"
+        self.site.prefix_size = 0
+        self.site.gate = Event()
+        self.addCleanup(self.site.gate.set)
+        self.page.goto(self.base, wait_until="domcontentloaded")
+        self.page.wait_for_function("!!navigator.serviceWorker.controller", timeout=6500)
+        self.assertIn(self.site.blocked_path, self.site.requests)
+        self.check_offline_status(True)
+        self.page.get_by_role("button", name="开始", exact=True).click()
+        expect(self.page.get_by_role("status")).to_have_text("专注中")
 
     def test_offline_reopen_preserves_settings_and_pause(self):
         self.page.goto(self.origin + "/other/")
