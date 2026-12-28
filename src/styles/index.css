@@ -11,3 +11,28 @@
     @slot;
   }
 }
+
+:focus-visible {
+  --color-focus-ring: var(--color-accent);
+}
+
+/* The rounded group clips outlines drawn outside the mode buttons. */
+button[aria-pressed]:focus-visible {
+  outline-offset: -4px;
+  outline-color: currentColor;
+}
+
+@media (prefers-contrast: more) {
+  [data-preset="warm"] button {
+    --color-accent: var(--color-accent-press);
+    --color-cta: var(--color-accent-press);
+    --color-cta-hover: var(--color-accent-press);
+  }
+}
+
+@media (forced-colors: active), (prefers-contrast: more) {
+  button[aria-pressed="true"] {
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+}

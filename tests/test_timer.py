@@ -605,6 +605,46 @@ class TimerTest(BrowserTest):
         self.click("重置")
         self.check("05:00", 1)
 
+    def test_keyboard_focus_stays_inside_the_rounded_mode_group(self):
+        for theme in ("亮", "暗"):
+            if theme == "暗":
+                self.click("切到暗色")
+            self.page.locator("header button").focus()
+            for name in ("专注", "短休", "长休"):
+                self.page.keyboard.press("Tab")
+                mode = self.page.get_by_role("button", name=name, exact=True)
+                expect(mode).to_be_focused()
+                self.assertTrue(mode.evaluate("""el => {
+                    const style = getComputedStyle(el);
+                    const width = parseFloat(style.outlineWidth);
+                    return el.matches(':focus-visible') && width >= 2 &&
+                        parseFloat(style.outlineOffset) <= -width &&
+                        style.outlineColor === style.color;
+                }"""), name)
+            self.page.keyboard.press("Tab")
+            expect(self.page.get_by_role("button", name="开始", exact=True)).to_be_focused()
+            self.check("01:00", 0)
+
+    def test_mode_selection_survives_forced_colors_and_higher_contrast(self):
+        modes = self.page.locator("button[aria-pressed]")
+        marks = "els => els.map(el => getComputedStyle(el).textDecorationLine)"
+        # Firefox emulation updates matchMedia but not existing stylesheets
+        # for contrast alone. Start with that preference, then toggle forced
+        # colors on and off on the same document.
+        self.page.emulate_media(contrast="more", forced_colors="none")
+        self.page.reload()
+        for contrast, forced in (("more", "none"), ("no-preference", "active")):
+            self.page.emulate_media(contrast=contrast, forced_colors=forced)
+            query = "(prefers-contrast: more)" if contrast == "more" else "(forced-colors: active)"
+            self.assertTrue(self.page.evaluate("query => matchMedia(query).matches", query))
+            for i, name in enumerate(("专注", "短休", "长休")):
+                self.click(name)
+                self.assertEqual(modes.evaluate_all(marks),
+                                 ["underline" if j == i else "none" for j in range(3)])
+        self.page.emulate_media(contrast="no-preference", forced_colors="none")
+        self.assertEqual(modes.evaluate_all(marks), ["none"] * 3)
+        self.check("15:00", 0)
+
     def test_keyboard_focus_stays_on_the_action_without_stealing_slider_focus(self):
         def button(name):
             return self.page.get_by_role("button", name=name, exact=True)
