@@ -2,6 +2,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { createBackup, MAX_BACKUP_BYTES, readBackup, type Backup, type RestorePoint, type RestoreResult } from "../backup";
 import { downloadFile } from "../download";
 import { previewHistory, type FocusDay, type Totals } from "../history";
+import { useFocusFallback } from "../hooks/useFocusFallback";
 import { formatTime, MODES, MODE_NAMES, type Session } from "../session";
 import type { SaveStatus } from "../storage";
 import { Button } from "./Button";
@@ -30,6 +31,7 @@ export function LocalBackup({
   const pasteButton = useRef<HTMLButtonElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const chooseButton = useRef<HTMLButtonElement>(null);
+  const undoButton = useFocusFallback(chooseButton);
   const selection = useRef(0);
   const [open, setOpen] = useState(false);
   const [preview, setPreview] = useState<{ backup: Backup; before: string; blocked?: boolean } | null>(null);
@@ -120,6 +122,11 @@ export function LocalBackup({
     <details
       className="w-full compact:col-span-2 mt-r3 pt-r2 border-t border-[var(--color-border)] type-body-sm"
       onKeyDown={(event) => {
+        // Confirm and undo return focus to the file picker while Enter can still be held.
+        if (event.key === "Enter" && event.repeat && event.target instanceof HTMLButtonElement) {
+          event.preventDefault();
+          return;
+        }
         if (event.key !== "Escape") return;
         if (transfer && transfer.kind !== "download") {
           event.preventDefault();
@@ -213,7 +220,7 @@ export function LocalBackup({
         {!preview && undo && undo.after === snapshot && (
           <div className="mt-3 grid justify-items-start gap-2">
             <p>刷新页面或更改计时与时长前可撤销。原先运行中的计时将恢复为暂停。</p>
-            <Button variant="ghost" onClick={undoRestore}>撤销恢复</Button>
+            <Button ref={undoButton} variant="ghost" onClick={undoRestore}>撤销恢复</Button>
           </div>
         )}
         {preview && incoming && stats && (

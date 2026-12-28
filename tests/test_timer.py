@@ -822,6 +822,28 @@ class TimerTest(BrowserTest):
         button("恢复默认时长").press("Enter")
         expect(slider).to_be_focused()
 
+    def test_keyboard_focus_follows_a_control_removed_by_another_tab(self):
+        self.click("开始")
+        self.clock.fast_forward(60_000)
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        self.page.get_by_role("button", name="开始短休").focus()
+        self.page.keyboard.press("Tab")
+        replay = self.page.get_by_role("button", name="重来")
+        expect(replay).to_be_focused()
+        self.page.keyboard.down("Space")
+        other.get_by_role("button", name="开始短休").click()
+        expect(replay).to_have_count(0)
+        self.page.keyboard.up("Space")
+        expect(self.page.get_by_role("button", name="暂停")).to_be_focused()
+        expect(self.page.get_by_role("status")).to_have_text("短休中")
+        self.page.keyboard.press("Space")
+        expect(self.page.get_by_role("status")).to_have_text("短休已暂停")
+        self.page.get_by_role("button", name="恢复默认时长").focus()
+        other.get_by_role("button", name="恢复默认时长").click()
+        expect(self.page.get_by_role("slider", name="专注时长")).to_be_focused()
+        self.check("05:00", 1)
+
     def test_pause_keeps_subsecond_remainder(self):
         self.click("开始")
         self.clock.run_for(1_750)

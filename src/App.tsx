@@ -3,6 +3,7 @@ import { Button } from "./components/Button";
 import { FocusHistory } from "./components/FocusHistory";
 import { LocalBackup } from "./components/LocalBackup";
 import { MinuteInput } from "./components/MinuteInput";
+import { useFocusFallback } from "./hooks/useFocusFallback";
 import { usePreset } from "./hooks/usePreset";
 import { useTimer } from "./hooks/useTimer";
 import { formatTime, MODES, MODE_NAMES } from "./session";
@@ -12,6 +13,8 @@ export default function App() {
   const primaryAction = useRef<HTMLButtonElement>(null);
   const timerDisplay = useRef<HTMLSpanElement>(null);
   const focusDuration = useRef<HTMLInputElement>(null);
+  const replayButton = useFocusFallback(primaryAction);
+  const defaultsButton = useFocusFallback(focusDuration);
   const {
     mode, totals, running, paused, deadline, pausedMs, durations, switchMode, toggleTimer, setDuration, remaining, progress,
     nextMode, startNext, discarded, undoDiscard, resetDurations, durationChanged, hasCustomDurations, week, saveStatus,
@@ -150,7 +153,7 @@ export default function App() {
             {action}
           </Button>
           {finished && (
-            <Button variant="ghost" onClick={() => handleTimer(true)}>
+            <Button ref={replayButton} variant="ghost" onClick={() => handleTimer(true)}>
               重来
             </Button>
           )}
@@ -178,6 +181,7 @@ export default function App() {
           {/* Committing a duration must not move the backup controls during a click. */}
           {hasCustomDurations && (
             <button
+              ref={defaultsButton}
               type="button"
               aria-label="恢复默认时长"
               className="type-body-sm min-h-7 underline underline-offset-4 cursor-pointer"

@@ -803,12 +803,53 @@ class BackupTest(BrowserTest):
                 slider = self.page.get_by_role("slider", name="专注时长")
                 slider.press("ArrowRight")
                 expect(undo).to_have_count(0)
+                expect(slider).to_be_focused()
                 slider.press("ArrowLeft")
             else:
                 self.page.reload()
                 self.open_backup()
             self.check("01:00", 0)
             expect(undo).to_have_count(0)
+
+    def test_undo_removed_by_remote_edit_keeps_keyboard_in_backup_without_opening_picker(self):
+        choosers = []
+        self.page.on("filechooser", lambda dialog: choosers.append(dialog))
+        self.open_backup()
+        raw = self.download()
+        self.click("恢复默认时长")
+        self.select(raw)
+        self.click("确认恢复")
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        undo = self.page.get_by_role("button", name="撤销恢复")
+        undo.focus()
+        self.page.keyboard.down("Space")
+        other.get_by_role("slider", name="专注时长").press("ArrowRight")
+        expect(undo).to_have_count(0)
+        self.page.keyboard.up("Space")
+        expect(self.page.get_by_role("button", name="选择备份")).to_be_focused()
+        self.check("02:00", 0)
+        self.assertEqual(choosers, [])
+
+    def test_held_enter_does_not_reopen_file_picker_after_confirm_or_undo(self):
+        choosers = []
+        self.page.on("filechooser", lambda dialog: choosers.append(dialog))
+        self.open_backup()
+        raw = self.download()
+        self.click("恢复默认时长")
+        self.select(raw)
+        for label, display in (("确认恢复", "01:00"), ("撤销恢复", "25:00")):
+            self.page.get_by_role("button", name=label).focus()
+            self.page.keyboard.down("Enter")
+            expect(self.page.get_by_role("button", name="选择备份")).to_be_focused()
+            self.page.keyboard.down("Enter")
+            self.page.keyboard.up("Enter")
+            self.check(display, 0)
+            self.assertEqual(choosers, [])
+        with self.page.expect_file_chooser() as info:
+            self.page.keyboard.press("Enter")
+        info.value.set_files([])
+        self.assertEqual(len(choosers), 1)
 
     def test_failed_undo_keeps_restored_data_and_can_be_retried(self):
         self.open_backup()

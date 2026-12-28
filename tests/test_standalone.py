@@ -13,6 +13,33 @@ from playwright.sync_api import expect, sync_playwright
 
 
 class StandaloneTest(unittest.TestCase):
+    def test_keyboard_focus_after_replay_disappears_in_a_shared_file(self):
+        with TemporaryDirectory(prefix="pomo-") as directory, sync_playwright() as playwright:
+            target = Path(directory) / "番茄钟.html"
+            target.write_bytes((Path(__file__).resolve().parents[1] / "dist" / "pomodoro.html").read_bytes())
+            engine = getattr(playwright, os.environ.get("POMODORO_BROWSER", "chromium"))
+            with closing(engine.launch()) as browser, closing(browser.new_context()) as context:
+                page, other = context.new_page(), context.new_page()
+                start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+                page.clock.install(time=start)
+                page.clock.pause_at(start + timedelta(seconds=1))
+                page.goto(target.as_uri())
+                page.get_by_role("slider", name="专注时长").press("Home")
+                page.get_by_role("button", name="开始", exact=True).click()
+                page.clock.fast_forward(60_000)
+                other.goto(target.as_uri())
+                page.get_by_role("button", name="开始短休").focus()
+                page.keyboard.press("Tab")
+                expect(page.get_by_role("button", name="重来")).to_be_focused()
+                page.keyboard.down("Space")
+                other.get_by_role("button", name="开始短休").click()
+                page.clock.fast_forward(4_200)
+                expect(page.get_by_role("status")).to_have_text("短休中")
+                page.keyboard.up("Space")
+                expect(page.get_by_role("button", name="暂停")).to_be_focused()
+                page.keyboard.press("Space")
+                expect(page.get_by_role("status")).to_have_text("短休已暂停")
+
     def test_visible_file_recovers_silent_pause_and_restart_while_idle(self):
         with TemporaryDirectory(prefix="pomo-") as directory, sync_playwright() as playwright:
             root = Path(directory)
