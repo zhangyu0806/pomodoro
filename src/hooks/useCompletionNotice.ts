@@ -1,4 +1,5 @@
 import { useLayoutEffect, useState } from "react";
+import { flushSync } from "react-dom";
 import { readStorage, writeStorage, type SaveStatus } from "../storage";
 
 const ANNOUNCED = "pomodoro:announced";
@@ -43,16 +44,22 @@ function claimWhileVisible(
   // Elect a last resort before waiting. When several windows wake together
   // their overdue timers can run before any asynchronous storage responses.
   const slot = `${ANNOUNCED}:pending`;
-  const ticket = id + "/" + WINDOW_ID;
+  const prefix = id + "/";
+  const ticket = prefix + WINDOW_ID;
+  const contenders = new Set([ticket]);
   const waiting = new AbortController();
   const options = { signal: waiting.signal };
   let nominated = false;
   let standby = false;
+  let retried = false;
   const ownsSlot = () => readStorage(slot) === ticket;
   // Refocusing must update the nomination even while the open is pending.
   function reclaim() {
     if (waiting.signal.aborted) return;
-    nominated = ownsSlot() || writeStorage(slot, ticket);
+    const current = readStorage(slot);
+    if (current === id) return cancel();
+    if (current?.startsWith(prefix)) contenders.add(current);
+    nominated = current === ticket || writeStorage(slot, ticket);
     if (standby && nominated) {
       // Other waiting pages can wake on the same release. Let their writes
       // settle before checking which foreground window got the ticket.
@@ -61,17 +68,48 @@ function claimWhileVisible(
     }
   }
   function leave() {
+    if (standby) window.clearTimeout(timeout);
     // A previous nominee may already be hidden. Only a page that is still
     // in the foreground should pick up the released ticket.
     if (ownsSlot()) writeStorage(slot, "");
   }
   function handoff(event: StorageEvent) {
-    if (event.key === ANNOUNCED && event.newValue === id) return cancel();
-    if (event.key === slot && event.newValue === "" && ready() && readStorage(slot) === "") reclaim();
+    if ((event.key === ANNOUNCED || event.key === slot) && event.newValue === id) return cancel();
+    if (event.key !== slot) return;
+    if (event.newValue?.startsWith(prefix)) contenders.add(event.newValue);
+    if (event.newValue !== "") return;
+    if (event.oldValue) contenders.delete(event.oldValue);
+    // Two processes can both see a vacant slot and read back their own
+    // write. Prefer the same candidate on both sides of a handoff.
+    if (ready() && [...contenders].sort()[0] === ticket && readStorage(slot) === "") reclaim();
   }
   function recheck() {
-    if (!ready() || ownsSlot()) return finish(false);
-    if (readStorage(slot) === "") reclaim();
+    if (!ready()) return finish(false);
+    if (ownsSlot()) return deliver();
+    if (readStorage(ANNOUNCED) === id) return cancel();
+    if (readStorage(slot) === "") return reclaim();
+    // A later nominee can leave just after this check, or close without
+    // releasing its ticket. Give it one more chance before a final election.
+    if (retried) return;
+    retried = true;
+    timeout = window.setTimeout(() => {
+      if (!ready()) return finish(false);
+      if (readStorage(ANNOUNCED) === id) return cancel();
+      const owner = readStorage(slot);
+      if (owner === "" || (owner?.startsWith(prefix) && !contenders.has(owner))) return reclaim();
+      if (!owner?.startsWith(prefix)) return;
+      // A known contender may still be inside its delivery callback. Only
+      // replace it if we can exclusively verify that its claim was abandoned.
+      try {
+        // ifAvailable cannot be paired with a signal. Check cancellation
+        // inside the callback instead of queueing another lock request.
+        void navigator.locks?.request(ANNOUNCED, { ifAvailable: true }, lock => {
+          if (lock && !waiting.signal.aborted && readStorage(slot) === owner) deliver();
+        }).catch(() => {});
+      } catch {
+        // Keep the existing listeners if exclusive access is unavailable.
+      }
+    }, 850);
   }
   window.addEventListener("blur", leave, options);
   window.addEventListener("pagehide", leave, options);
@@ -90,8 +128,16 @@ function claimWhileVisible(
     return take(alreadyTaken);
   }
 
+  function deliver() {
+    if (!ready()) return finish(false);
+    // Mark the winning ticket before rendering so a standby page can tell
+    // it apart from an abandoned ticket even if the other key is still stale.
+    writeStorage(slot, id);
+    flushSync(() => finish(false));
+  }
+
   function fallback() {
-    if (waiting.signal.aborted) return;
+    if (waiting.signal.aborted || standby) return;
     window.clearTimeout(timeout);
     if (!ready()) return finish(false);
     if (!nominated) {
@@ -102,12 +148,12 @@ function claimWhileVisible(
     }
     // A queued upgrade may never dispatch a blocked event. Only the
     // nominee can speak now. Don't race it against another database.
-    if (ownsSlot()) return finish(false);
+    if (ownsSlot()) return deliver();
     // The nominee may leave before its own timeout. Keep listening for a
     // handoff even if this window never loses focus in the meantime.
     standby = true;
     // File windows can share the save without receiving storage events.
-    timeout = window.setTimeout(recheck, 850);
+    timeout = window.setTimeout(recheck, 700);
   }
   let timeout = window.setTimeout(() => {
     if (!ready()) return finish(false);

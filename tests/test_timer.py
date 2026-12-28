@@ -764,6 +764,89 @@ class TimerTest(BrowserTest):
         self.assertEqual(len(self.page.evaluate("notices")), 1)
         self.check_today(1, 1)
 
+    def test_standby_catches_a_late_missed_release_before_the_second_timeout(self):
+        self.check_late_handoff()
+
+    def test_closed_nominee_cannot_keep_a_notice_even_if_pagehide_is_missing(self):
+        self.check_late_handoff(close=True)
+
+    def test_known_nominee_closing_allows_an_exclusive_nonblocking_recheck(self):
+        self.check_late_handoff(close=True, receive=True)
+
+    def check_late_handoff(self, close=False, receive=False):
+        self.hold_notice_database()
+        self.hold_notice_database(retry=True)
+        self.click("开始")
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        for page in (self.page, other):
+            self.watch_completion(page)
+            page.evaluate("""() => {
+                Object.defineProperty(navigator, 'locks', { value: {
+                    request: async (name, options, acquired) => acquired()
+                } });
+                attend(false, false);
+            }""")
+        self.clock.fast_forward(60_000)
+        for page in (self.page, other):
+            expect(page.get_by_role("status")).to_have_text("专注已完成")
+        self.page.evaluate("""receive => {
+            const slot = 'pomodoro:announced:pending';
+            addEventListener('storage', e => {
+                if (e.key !== slot) return;
+                if (receive) window.sawOwner = true;
+                else e.stopImmediatePropagation();
+            }, true);
+            if (receive) {
+                navigator.locks.request = async (name, options, acquired) => {
+                    if (options.ifAvailable) {
+                        if (options.signal) throw new DOMException('Invalid options', 'NotSupportedError');
+                        window.verifiedOwner = true;
+                    }
+                    return acquired({ name });
+                };
+            }
+            const get = Storage.prototype.getItem;
+            window.slotReads = 0;
+            Storage.prototype.getItem = function(key) {
+                if (key === slot) ++window.slotReads;
+                return get.call(this, key);
+            };
+            attend(true, true);
+        }""", receive)
+        self.clock.run_for(950)
+        other.evaluate("attend(true, true)")
+        if receive:
+            self.page.wait_for_function("window.sawOwner")
+        self.clock.run_for(955)
+        for page in (self.page, other):
+            self.assertEqual(page.evaluate("notices"), [])
+        if close:
+            # Simulate a tab being discarded before it can release its ticket.
+            other.evaluate("""() => {
+                const set = Storage.prototype.setItem;
+                Storage.prototype.setItem = function(key, value) {
+                    if (key !== 'pomodoro:announced:pending') set.call(this, key, value);
+                };
+            }""")
+            other.close()
+        else:
+            other.evaluate("attend(false, false)")
+        self.clock.run_for(1_095)
+        self.assertEqual(self.page.evaluate("notices"), ["专注已完成。可以开始短休。"])
+        if receive:
+            self.assertTrue(self.page.evaluate("window.verifiedOwner"))
+        reads = self.page.evaluate("slotReads")
+        self.clock.run_for(12_000)
+        self.assertEqual(self.page.evaluate("slotReads"), reads)
+        self.page.evaluate("releaseNoticeRetry(); releaseNotice()")
+        self.page.wait_for_function("window.released && window.releasedRetry")
+        self.clock.run_for(3_000)
+        self.assertEqual(len(self.page.evaluate("notices")), 1)
+        if not close:
+            self.assertEqual(other.evaluate("notices"), [])
+        self.check_today(1, 1)
+
     def test_a_stalled_browser_lock_cannot_hold_the_last_notice_indefinitely(self):
         self.hold_notice_database()
         self.hold_notice_database(retry=True)
