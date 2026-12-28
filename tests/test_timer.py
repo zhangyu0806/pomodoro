@@ -1187,6 +1187,20 @@ class TimerTest(BrowserTest):
         now = self.page.evaluate("Date.now()")
         self.clock.set_system_time(datetime.fromtimestamp(now / 1000 - seconds, timezone.utc))
 
+    def test_running_timer_is_ready_for_clock_changes_at_page_load(self):
+        self.click("开始")
+        self.clock.fast_forward(8_057)
+        self.page.add_init_script("""window.addEventListener('load', () => {
+            window.timerAtLoad = document.querySelector('[role=timer]')?.textContent;
+        })""")
+        self.page.reload()
+        self.assertEqual(self.page.evaluate("window.timerAtLoad"), "00:52")
+        self.rewind_clock()
+        self.page.evaluate("window.dispatchEvent(new Event('focus'))")
+        self.clock.fast_forward(4_732)
+        self.click("暂停")
+        self.assertEqual(self.page.evaluate("JSON.parse(localStorage.getItem('pomodoro:v1')).timer.remainingMs"), 47_211)
+
     def test_clock_rollback_then_immediate_reload_keeps_remaining_time(self):
         self.click("开始")
         self.clock.fast_forward(10_750)
