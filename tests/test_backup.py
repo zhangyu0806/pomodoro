@@ -24,6 +24,41 @@ class BackupTest(BrowserTest):
             "name": "timer.json", "mimeType": "application/json", "buffer": raw,
         })
 
+    def test_first_duration_edit_does_not_swallow_the_next_backup_click(self):
+        self.page.set_viewport_size({"width": 320, "height": 568})
+        field = self.page.get_by_role("spinbutton", name="专注分钟数")
+        self.click("恢复默认时长")
+        field.fill("33")
+        # Clicking the summary commits the draft on blur, before pointerup.
+        self.open_backup()
+        expect(self.page.get_by_role("button", name="导出备份")).to_be_visible()
+        self.check("33:00", 0)
+        self.click("恢复默认时长")
+        self.click("开始")
+        self.clock.fast_forward(1_250)
+        field.fill("39")
+        session = json.loads(self.download())["session"]
+        self.assertEqual(session["durations"]["focus"], 39)
+        self.assertEqual(session["timer"]["remainingMs"], 25 * 60_000 - 1_250)
+        expect(self.page.get_by_text("下轮专注 39 分钟")).to_be_visible()
+        expect(self.page.get_by_role("status")).to_have_text("专注中")
+        with self.page.expect_file_chooser():
+            field.fill("25")
+            self.click("选择备份")
+        self.check("24:59", 0)
+
+    def test_export_sees_minutes_committed_by_blur_during_the_same_tap(self):
+        self.open_backup()
+        self.page.get_by_role("spinbutton", name="专注分钟数").fill("40")
+        export = self.page.get_by_role("button", name="导出备份")
+        # A touch browser can deliver blur and click within one event loop turn.
+        with self.page.expect_download() as info:
+            export.evaluate("button => { button.focus(); button.click(); }")
+        session = json.loads(info.value.path().read_bytes())["session"]
+        self.assertEqual(session["durations"]["focus"], 40)
+        self.assertEqual(session["timer"]["remainingMs"], 40 * 60_000)
+        self.check("40:00", 0)
+
     def test_portable_pause_and_history_without_unrelated_data(self):
         self.page.evaluate("localStorage.setItem('unrelated', 'exclude-this-field')")
         self.click("开始")

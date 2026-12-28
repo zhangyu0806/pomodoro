@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { flushSync } from "react-dom";
 
 interface Props {
   label: string;
@@ -30,7 +31,8 @@ export function MinuteInput({ label, minutes, onCommit }: Props) {
         onBlur={(event) => {
           const input = event.currentTarget;
           if (draft !== null && input.validity.valid && input.valueAsNumber !== minutes) {
-            onCommit(input.valueAsNumber);
+            // A single tap can leave this field and export before React flushes the edit.
+            flushSync(() => onCommit(input.valueAsNumber));
           }
           setDraft(null);
         }}

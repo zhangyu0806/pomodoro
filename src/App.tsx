@@ -106,12 +106,26 @@ export default function App() {
 
         <FocusHistory days={week} rounds={rounds} storageError={storageError} />
 
-        <div className="w-full compact:col-span-2 compact:mt-r3 flex items-center justify-between gap-2 pb-2 mb-4 border-b-[1.5px] border-[var(--color-border)]">
+        <div className="w-full compact:col-span-2 compact:mt-r3 flex flex-wrap items-center justify-between gap-1 pb-2 mb-4 border-b-[1.5px] border-[var(--color-border)]">
           <h2 className="type-h3">时长设置</h2>
           {durationChanged && (
             <span id="next-duration" className="type-body-sm text-[var(--color-text-muted)]">
               下轮{name} {durations[mode]} 分钟
             </span>
+          )}
+          {/* Committing a duration must not move the backup controls during a click. */}
+          {hasCustomDurations && (
+            <button
+              type="button"
+              aria-label="恢复默认时长"
+              className="type-body-sm min-h-7 underline underline-offset-4 cursor-pointer"
+              onClick={() => {
+                resetDurations();
+                focusDuration.current?.focus();
+              }}
+            >
+              恢复默认
+            </button>
           )}
         </div>
 
@@ -136,14 +150,6 @@ export default function App() {
             </div>
           ))}
         </div>
-        {hasCustomDurations && (
-          <Button variant="ghost" className="mt-4 ml-auto compact:col-span-2" onClick={() => {
-            resetDurations();
-            focusDuration.current?.focus();
-          }}>
-            恢复默认时长
-          </Button>
-        )}
         <LocalBackup
           rounds={rounds} week={week} sessionForExport={sessionForExport} snapshot={snapshot}
           applyBackup={applyBackup} recovery={recovery} dismissRecovery={dismissRecovery}
