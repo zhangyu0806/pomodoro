@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { createBackup, type Backup, type RestoreResult } from "../backup";
-import { recentDays } from "../history";
+import { dayKey, recentDays } from "../history";
 import { readStorage, writeStorage, type SaveStatus } from "../storage";
 import {
   DEFAULTS, MODES, advance, configure, freshTimer, isPaused, newRun, originalDeadline, rawSession, readSession, validMinutes,
@@ -113,7 +113,8 @@ export function useTimer() {
   const [{ durations, timer, discarded }, setSession] = useState<TimerView>(
     () => settle(readSession(initial, readStorage(CHECKPOINT))),
   );
-  const [today, setToday] = useState(() => new Date().setHours(0, 0, 0, 0));
+  // Opposite sides of the date line can share an instant of local midnight.
+  const [today, setToday] = useState(() => dayKey(new Date()));
   const reschedule = useRef<((now: number, target: number | null) => void) | null>(null);
   const { mode, deadline, runId, remainingMs, durationMs, rounds, daily, history } = timer;
   const original = originalDeadline(timer);
@@ -325,7 +326,7 @@ export function useTimer() {
     // After sleep even a same-day review may need a new delay until midnight.
     const schedule = (now: number, target: number | null) => {
       window.clearTimeout(timeout);
-      setToday(new Date(now).setHours(0, 0, 0, 0));
+      setToday(dayKey(new Date(now)));
       const left = target === null ? 0 : target - now;
       if (left > 0) {
         timeout = window.setTimeout(refresh, left % 1000 || 1000);

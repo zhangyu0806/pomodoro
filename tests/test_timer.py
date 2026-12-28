@@ -323,6 +323,32 @@ class TimerTest(BrowserTest):
         expect(self.page.get_by_role("table")).to_have_accessible_name("近 7 天共 4 轮 · 55 分钟")
         self.assertEqual(self.week_rows()[2], ["2025-12-30", 3, 35])
 
+    def test_date_line_change_refreshes_today_with_the_same_midnight_timestamp(self):
+        self.click("开始")
+        self.clock.fast_forward(60_000)
+        self.click("近 7 天")
+        self.assertEqual(self.week_rows()[0], ["2026-01-01", 1, 1])
+        saved = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
+        midnight = self.page.evaluate("new Date().setHours(0, 0, 0, 0)")
+        # Model two zones exactly one day apart. The local calendar moves
+        # forward a day, but the instant of local midnight stays the same.
+        self.page.evaluate("""() => {
+            const Original = Date;
+            window.Date = class extends Original {
+                constructor(...args) {
+                    super(...args);
+                    Object.setPrototypeOf(this, new.target.prototype);  // Playwright returns a native Date.
+                    if (args.length < 2) super.setDate(super.getDate() + 1);
+                }
+                setHours(...args) { return super.setHours(...args) - 86400000; }
+            };
+            window.dispatchEvent(new Event('focus'));
+        }""")
+        self.assertEqual(self.page.evaluate("new Date().setHours(0, 0, 0, 0)"), midnight)
+        self.check_today(0, 0)
+        self.assertEqual(self.week_rows()[:2], [["2026-01-02", 0, 0], ["2026-01-01", 1, 1]])
+        self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+
     def test_week_uses_calendar_days_across_daylight_saving(self):
         context = self.browser.new_context(timezone_id="America/New_York")
         self.addCleanup(context.close)

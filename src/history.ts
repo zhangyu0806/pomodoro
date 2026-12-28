@@ -7,7 +7,7 @@ export type Totals = {
 
 const DAYS = 7;
 
-function dayKey(date: Date) {
+export function dayKey(date: Date) {
   return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
 }
 
@@ -53,8 +53,9 @@ export function creditFocus(totals: Totals, deadline: number, minutes: number): 
   return pack(totals.rounds + 1, [completed, ...older]);
 }
 
-export function recentDays(today: number, totals: Totals): FocusDay[] {
-  const date = new Date(today);
+export function recentDays(today: string, totals: Totals): FocusDay[] {
+  const [year, month, day] = today.split("-").map(Number);
+  const date = new Date(year, month - 1, day);
   const records = recorded(totals);
   return Array.from({ length: DAYS }, () => {
     const day = dayKey(date);
