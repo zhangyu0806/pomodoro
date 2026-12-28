@@ -959,6 +959,53 @@ class TimerTest(BrowserTest):
         self.assertEqual(len(notices()), 1)
         self.check_today(1, 1)
 
+    def test_full_storage_can_reuse_the_notice_ticket_when_the_database_is_unavailable(self):
+        self.check_notice_handoff_at_capacity(full=True)
+
+    def test_database_claim_is_visible_to_a_window_missing_the_last_notice_write(self):
+        self.check_notice_handoff_at_capacity(full=False)
+
+    def check_notice_handoff_at_capacity(self, full):
+        self.page.get_by_role("slider", name="短休时长").press("Home")
+        self.click("开始")
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        for page in (self.page, other):
+            self.watch_completion(page)
+            page.evaluate("""([full, second]) => {
+                // A shorter value fits in the existing ticket even when
+                // the separate last-announcement key can't be created.
+                if (full || second) indexedDB.open = () => { throw new Error("unavailable"); };
+                const key = "pomodoro:announced";
+                const get = Storage.prototype.getItem;
+                const put = Storage.prototype.setItem;
+                Storage.prototype.setItem = function(k, v) {
+                    if (full && k === key) throw new DOMException("full", "QuotaExceededError");
+                    put.call(this, k, v);
+                };
+                Storage.prototype.getItem = function(k) {
+                    if (second && k === key) return null;
+                    return get.call(this, k);
+                };
+                attend(false, false);
+            }""", [full, page is other])
+        self.clock.fast_forward(60_000)
+        for page in (self.page, other):
+            expect(page.get_by_role("status")).to_have_text("专注已完成")
+        self.page.evaluate("attend(true, true)")
+        self.page.wait_for_function("notices.length === 1", polling=20)
+        self.page.evaluate("attend(false, false)")
+        other.evaluate("attend(true, true)")
+        self.clock.run_for(3_000)
+        self.assertEqual(other.evaluate("notices"), [])
+        other.get_by_role("button", name="开始短休").click()
+        expect(self.page.get_by_role("status")).to_have_text("短休中")
+        self.clock.fast_forward(60_000)
+        other.wait_for_function("notices.length === 1", polling=20)
+        self.assertEqual(other.evaluate("notices"), ["短休已结束。可以开始专注。"])
+        self.assertEqual(self.page.evaluate("notices"), ["专注已完成。可以开始短休。"])
+        self.check_today(1, 1)
+
     def test_notice_does_not_repeat_after_storage_recovers(self):
         self.watch_completion(self.page)
         self.page.evaluate("attend(true, true)")

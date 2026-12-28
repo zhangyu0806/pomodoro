@@ -3,9 +3,17 @@ import { flushSync } from "react-dom";
 import { readStorage, writeStorage, type SaveStatus } from "../storage";
 
 const ANNOUNCED = "pomodoro:announced";
+const PENDING = `${ANNOUNCED}:pending`;
 // An effect may restart for the same completion after the browser save changes.
 // Never hand the notice to an obsolete ticket from this very document.
 const WINDOW_ID = Math.random().toString(36);
+
+function remember(id: string) {
+  // Shorten the existing ticket first. A full store can still accept this
+  // even if there isn't room to create the separate last-announcement key.
+  writeStorage(PENDING, id);
+  writeStorage(ANNOUNCED, id);
+}
 
 // Two foreground windows may both read the old localStorage value. Use a
 // transaction to serialize their claims, retaining only the last run ID.
@@ -43,7 +51,6 @@ function claimWhileVisible(
 ) {
   // Elect a last resort before waiting. When several windows wake together
   // their overdue timers can run before any asynchronous storage responses.
-  const slot = `${ANNOUNCED}:pending`;
   const prefix = id + "/";
   const ticket = prefix + WINDOW_ID;
   const contenders = new Set([ticket]);
@@ -52,14 +59,14 @@ function claimWhileVisible(
   let nominated = false;
   let standby = false;
   let retried = false;
-  const ownsSlot = () => readStorage(slot) === ticket;
+  const ownsSlot = () => readStorage(PENDING) === ticket;
   // Refocusing must update the nomination even while the open is pending.
   function reclaim() {
     if (waiting.signal.aborted) return;
-    const current = readStorage(slot);
+    const current = readStorage(PENDING);
     if (current === id) return cancel();
     if (current?.startsWith(prefix)) contenders.add(current);
-    nominated = current === ticket || writeStorage(slot, ticket);
+    nominated = current === ticket || writeStorage(PENDING, ticket);
     if (standby && nominated) {
       // Other waiting pages can wake on the same release. Let their writes
       // settle before checking which foreground window got the ticket.
@@ -71,23 +78,23 @@ function claimWhileVisible(
     if (standby) window.clearTimeout(timeout);
     // A previous nominee may already be hidden. Only a page that is still
     // in the foreground should pick up the released ticket.
-    if (ownsSlot()) writeStorage(slot, "");
+    if (ownsSlot()) writeStorage(PENDING, "");
   }
   function handoff(event: StorageEvent) {
-    if ((event.key === ANNOUNCED || event.key === slot) && event.newValue === id) return cancel();
-    if (event.key !== slot) return;
+    if ((event.key === ANNOUNCED || event.key === PENDING) && event.newValue === id) return cancel();
+    if (event.key !== PENDING) return;
     if (event.newValue?.startsWith(prefix)) contenders.add(event.newValue);
     if (event.newValue !== "") return;
     if (event.oldValue) contenders.delete(event.oldValue);
     // Two processes can both see a vacant slot and read back their own
     // write. Prefer the same candidate on both sides of a handoff.
-    if (ready() && [...contenders].sort()[0] === ticket && readStorage(slot) === "") reclaim();
+    if (ready() && [...contenders].sort()[0] === ticket && readStorage(PENDING) === "") reclaim();
   }
   function recheck() {
     if (!ready()) return finish(false);
     if (ownsSlot()) return deliver();
     if (readStorage(ANNOUNCED) === id) return cancel();
-    if (readStorage(slot) === "") return reclaim();
+    if (readStorage(PENDING) === "") return reclaim();
     // A later nominee can leave just after this check, or close without
     // releasing its ticket. Give it one more chance before a final election.
     if (retried) return;
@@ -95,7 +102,7 @@ function claimWhileVisible(
     timeout = window.setTimeout(() => {
       if (!ready()) return finish(false);
       if (readStorage(ANNOUNCED) === id) return cancel();
-      const owner = readStorage(slot);
+      const owner = readStorage(PENDING);
       if (owner === "" || (owner?.startsWith(prefix) && !contenders.has(owner))) return reclaim();
       if (!owner?.startsWith(prefix)) return;
       // A known contender may still be inside its delivery callback. Only
@@ -104,7 +111,7 @@ function claimWhileVisible(
         // ifAvailable cannot be paired with a signal. Check cancellation
         // inside the callback instead of queueing another lock request.
         void navigator.locks?.request(ANNOUNCED, { ifAvailable: true }, lock => {
-          if (lock && !waiting.signal.aborted && readStorage(slot) === owner) deliver();
+          if (lock && !waiting.signal.aborted && readStorage(PENDING) === owner) deliver();
         }).catch(() => {});
       } catch {
         // Keep the existing listeners if exclusive access is unavailable.
@@ -130,9 +137,6 @@ function claimWhileVisible(
 
   function deliver() {
     if (!ready()) return finish(false);
-    // Mark the winning ticket before rendering so a standby page can tell
-    // it apart from an abandoned ticket even if the other key is still stale.
-    writeStorage(slot, id);
     flushSync(() => finish(false));
   }
 
@@ -192,7 +196,7 @@ export function useCompletionNotice(id: string | undefined, status: SaveStatus, 
     if (shared && current()) {
       const last = readStorage(ANNOUNCED);
       if (last === id) return;
-      if (id === announced && last !== undefined) writeStorage(ANNOUNCED, id);
+      if (id === announced && last !== undefined) remember(id);
     }
     if (id === announced) return;
 
@@ -205,10 +209,10 @@ export function useCompletionNotice(id: string | undefined, status: SaveStatus, 
       if (!ready()) return false;
       controller.abort();
       if (shared) {
-        // This copy also works across changes in IndexedDB availability.
-        const last = readStorage(ANNOUNCED);
-        if (last === id) return false;
-        if (last !== undefined) writeStorage(ANNOUNCED, id);
+        // Both database and timeout claims must be visible to a standby
+        // window that may still see an older value for one of the keys.
+        if (readStorage(ANNOUNCED) === id || readStorage(PENDING) === id) return false;
+        remember(id);
       }
       if (!alreadyTaken) setAnnounced(id);
       return !alreadyTaken;
