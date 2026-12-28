@@ -258,6 +258,56 @@ class BackupTest(BrowserTest):
         self.page.reload()
         self.check("02:00", 0)
 
+    def test_restore_retries_after_write_access_returns_without_a_focus_event(self):
+        self.open_backup()
+        raw = self.download()
+        self.click("开始")
+        self.clock.fast_forward(4_750)
+        self.page.evaluate("""() => {
+            const write = Storage.prototype.setItem;
+            window.reconnect = () => { Storage.prototype.setItem = write; };
+            Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError'); };
+        }""")
+        self.click("暂停")
+        expect(self.page.get_by_role("note")).to_be_visible()
+        self.click("粘贴备份")
+        self.page.get_by_role("textbox", name="粘贴备份内容").fill(raw.decode())
+        self.click("预览备份")
+        self.page.evaluate("reconnect()")
+        self.click("确认恢复")
+        expect(self.page.get_by_text("已恢复时长", exact=False)).to_be_visible()
+        expect(self.page.get_by_role("note")).to_have_count(0)
+        self.check("01:00", 0)
+        self.click("撤销恢复")
+        self.page.reload()
+        self.check("00:56", 0)
+        self.click("继续")
+        self.clock.fast_forward(55_250)
+        self.check_today(1, 1)
+
+    def test_undo_rechecks_storage_but_never_writes_if_current_save_is_unreadable(self):
+        self.open_backup()
+        raw = self.download()
+        self.click("恢复默认时长")
+        self.select(raw)
+        self.click("确认恢复")
+        saved = self.page.evaluate("""() => {
+            const read = Storage.prototype.getItem;
+            window.reconnect = () => { Storage.prototype.getItem = read; };
+            const current = localStorage.getItem('pomodoro:v1');
+            Storage.prototype.getItem = () => { throw new DOMException('blocked', 'SecurityError'); };
+            return current;
+        }""")
+        self.click("撤销恢复")
+        expect(self.page.get_by_text("未撤销恢复", exact=False)).to_be_visible()
+        expect(self.page.get_by_role("note")).to_be_visible()
+        self.assertEqual(self.page.evaluate("reconnect(); localStorage.getItem('pomodoro:v1')"), saved)
+        self.click("撤销恢复")
+        expect(self.page.get_by_role("note")).to_have_count(0)
+        self.check("25:00", 0)
+        self.page.reload()
+        self.check("25:00", 0)
+
     def test_export_reads_newer_pause_before_delayed_storage_event(self):
         self.page.add_init_script("""window.addEventListener('storage',
             event => event.stopImmediatePropagation(), true)""")

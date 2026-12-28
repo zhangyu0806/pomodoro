@@ -162,9 +162,13 @@ export function useTimer() {
     // Use the same idle representation as a tab reading this value on startup.
     const restored = configure(next.timer, next.durations);
     const raw = JSON.stringify(restored);
-    if (storageError || !writeStorage(KEY, raw)) return null;
+    // Access may have returned while the preview stayed open. The read above
+    // verified the current save, so let this write determine availability.
+    if (!writeStorage(KEY, raw)) return null;
     stored.current = raw;
     pending.current = null;
+    unsaved.current = null;
+    setStorageError(false);
     setSession(restored);
     // Freeze the outgoing timer at confirmation, not at preview or undo time.
     const previous = createBackup({ durations, timer: update(timer) }, now).session;
