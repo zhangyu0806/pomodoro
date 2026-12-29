@@ -1,4 +1,5 @@
 export type SaveStatus = "saved" | "unavailable" | "temporary";
+export const FILE_SYNC_MS = 4_000;
 
 // Storage may be disabled by browser policy, or full. Keep the app usable in memory.
 export function readStorage(key: string): string | null | undefined {

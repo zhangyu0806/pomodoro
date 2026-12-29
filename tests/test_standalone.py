@@ -106,6 +106,58 @@ class StandaloneTest(unittest.TestCase):
                 page.keyboard.press("Space")
                 expect(page.get_by_role("status")).to_have_text("短休已暂停")
 
+    @contextmanager
+    def hidden_countdown(self):
+        with self.file_window() as (page, url):
+            start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+            page.clock.install(time=start)
+            page.clock.pause_at(start + timedelta(seconds=1))
+            page.add_init_script("addEventListener('storage', event => event.stopImmediatePropagation(), true)")
+            page.goto(url)
+            page.get_by_role("button", name="开始", exact=True).click()
+            page.clock.fast_forward(12_789)
+            other = page.context.new_page()
+            other.goto(url)
+            page.reload()
+            page.evaluate("""() => {
+                window.visible = value => {
+                    Object.defineProperty(document, 'visibilityState', {value, configurable: true});
+                    document.dispatchEvent(new Event('visibilitychange'));
+                };
+                visible('hidden');
+                window.reads = window.writes = 0;
+                const get = Storage.prototype.getItem, set = Storage.prototype.setItem;
+                Storage.prototype.getItem = function(k) { if (k === 'pomodoro:v1') reads++; return get.call(this, k); };
+                Storage.prototype.setItem = function(k, v) { writes++; return set.call(this, k, v); };
+            }""")
+            yield page, other
+
+    def test_hidden_file_stops_counting_and_reading_after_a_missed_pause(self):
+        with self.hidden_countdown() as (page, other):
+            other.get_by_role("button", name="暂停").click()
+            page.clock.run_for(5_100)
+            expect(page).to_have_title("24:48 专注已暂停 · 番茄钟")
+            expect(page.get_by_role("timer")).to_have_text("24:48")
+            reads = page.evaluate("reads")
+            page.clock.run_for(12_000)
+            self.assertEqual(page.evaluate("[reads, writes]"), [reads, 0])
+
+    def test_hidden_file_follows_a_new_round_without_replacing_its_checkpoint(self):
+        with self.hidden_countdown() as (page, other):
+            other.get_by_role("button", name="短休", exact=True).click()
+            other.get_by_role("button", name="开始", exact=True).click()
+            checkpoint = "localStorage.getItem('pomodoro:checkpoint')"
+            saved = other.evaluate(checkpoint)
+            page.clock.run_for(5_100)
+            expect(page).to_have_title("04:55 短休中 · 番茄钟")
+            page.clock.run_for(12_000)
+            expect(page.get_by_role("timer")).to_have_text("04:43")
+            self.assertLessEqual(page.evaluate("reads"), 7)
+            self.assertEqual(page.evaluate("writes"), 0)
+            self.assertEqual(other.evaluate(checkpoint), saved)
+            page.evaluate("visible('visible'); visible('hidden')")
+            self.assertEqual(json.loads(other.evaluate(checkpoint))["seen"], page.evaluate("Date.now()"))
+
     def test_visible_file_recovers_silent_pause_and_restart_while_idle(self):
         with TemporaryDirectory(prefix="pomo-") as directory, sync_playwright() as playwright:
             root = Path(directory)

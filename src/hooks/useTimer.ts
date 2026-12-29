@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { createBackup, type Backup, type RestoreResult } from "../backup";
 import { dayKey, recentDays } from "../history";
-import { readStorage, writeStorage, type SaveStatus } from "../storage";
+import { FILE_SYNC_MS, readStorage, writeStorage, type SaveStatus } from "../storage";
 import { useCompletionNotice } from "./useCompletionNotice";
 import {
   DEFAULTS, MODES, advance, configure, freshTimer, isPaused, newRun, originalDeadline, rawSession, readSession, validMinutes,
@@ -234,7 +234,7 @@ export function useTimer() {
       if (!previous || (!paused && (!runId || rawSession(previous)?.timer?.runId !== runId))) return;
     }
     const raw = readStorage(KEY);
-    if (raw !== undefined && raw !== stored.current) receive();
+    if (raw !== undefined && raw !== stored.current) return receive();
   }, [receive, pageOnly, paused, runId, completedRun]);
 
   // A user action may arrive before the first timer callback after sleep.
@@ -378,6 +378,8 @@ export function useTimer() {
   // Otherwise an immediate reload can lose progress before the first tick.
   useLayoutEffect(() => {
     let timeout: number;
+    let lastFileCheck = 0;
+    const hiddenFile = () => location.protocol === "file:" && document.visibilityState === "hidden";
     // After sleep even a same-day review may need a new delay until midnight.
     const schedule = (now: number, target: number | null) => {
       window.clearTimeout(timeout);
@@ -399,7 +401,13 @@ export function useTimer() {
       const left = schedule(now, target);
       // Only a scheduled tick runs outside a layout effect or flushSync.
       if (reason || left <= 0 || target !== deadline) {
+        lastFileCheck = now;
         if (reason ? sync(clock) : receive(clock)) return;
+      } else if (hiddenFile() && now - lastFileCheck >= FILE_SYNC_MS) {
+        // Reloaded WebKit files can miss storage events. Don't keep counting
+        // down a paused or replaced timer in the tab title.
+        lastFileCheck = now;
+        if (checkFileSession()) return;
       }
       if (deadline === null) return;
       if (!pageOnly && reason === "checkpoint" && target === deadline && left > 0) {
@@ -428,7 +436,9 @@ export function useTimer() {
     reschedule.current = schedule;
     window.addEventListener("storage", onStorage);
     // An edit may already have arrived between first render and subscription.
-    refresh("checkpoint");
+    // Receiving another window's run in the background isn't a new
+    // observation by the user. Keep that window's checkpoint intact.
+    refresh(hiddenFile() ? "resume" : "checkpoint");
     document.addEventListener("visibilitychange", onPageState);
     window.addEventListener("pageshow", onPageState);
     window.addEventListener("focus", onPageState);
@@ -442,7 +452,7 @@ export function useTimer() {
       window.removeEventListener("focus", onPageState);
       window.removeEventListener("pagehide", onPageState);
     };
-  }, [deadline, runId, readClock, sync, receive, pageOnly]);
+  }, [deadline, runId, readClock, sync, receive, checkFileSession, pageOnly]);
 
   // Track the completed round so that editing next-round settings keeps
   // the original reminder and its wait time.

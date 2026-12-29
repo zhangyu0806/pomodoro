@@ -10,6 +10,7 @@ import { useFocusFallback } from "./hooks/useFocusFallback";
 import { usePreset } from "./hooks/usePreset";
 import { useTimer } from "./hooks/useTimer";
 import { formatTime, MODES, MODE_NAMES, type Mode } from "./session";
+import { FILE_SYNC_MS } from "./storage";
 
 const hintStyle = "type-label [--tracking-wide:var(--tracking-normal)] tabular-nums text-[var(--color-text-muted)] text-center";
 
@@ -166,8 +167,8 @@ export default function App() {
     document.title = `${title} · 番茄钟`;
   }, [title]);
 
-  // Visible file windows can share storage without receiving storage events
-  // or BroadcastChannel messages. Leave web pages and hidden files event-driven.
+  // Keep the idle check on visible files only. A hidden countdown can
+  // check the shared timer on an existing tick without another interval.
   const unsavedCompletion = useRef<string | undefined>(undefined);
   const completion = finished ? runId : undefined;
   useEffect(() => {
@@ -185,7 +186,7 @@ export default function App() {
         interval = window.setInterval(() => {
           checkFileSession();
           syncPreferences();
-        }, 4000);
+        }, FILE_SYNC_MS);
       }
     }
     watch();
