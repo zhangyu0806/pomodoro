@@ -2,10 +2,15 @@ import { useCallback, type RefObject } from "react";
 
 // A change from another window can remove a focused action without a click.
 // React detaches the ref before the browser drops focus back onto the body.
-export function useFocusFallback(target: RefObject<HTMLElement | null>) {
+export function useFocusFallback(
+  target: RefObject<HTMLElement | null>,
+  source?: RefObject<HTMLButtonElement | null>,
+) {
   return useCallback((button: HTMLButtonElement | null) => {
+    if (source) source.current = button;
     if (!button) return;
     return () => {
+      if (source?.current === button) source.current = null;
       if (button !== document.activeElement) return;
       // Keep a visible action in view on short screens, but leave the page
       // in place if the user has already scrolled away from that action.
@@ -30,5 +35,5 @@ export function useFocusFallback(target: RefObject<HTMLElement | null>) {
         if (document.activeElement === document.body) requestAnimationFrame(move);
       });
     };
-  }, [target]);
+  }, [target, source]);
 }

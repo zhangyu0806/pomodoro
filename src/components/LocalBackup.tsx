@@ -22,7 +22,7 @@ interface Props {
   dismissRecovery: () => void;
 }
 
-type Transfer = { kind: "download" | "copy"; text: string; fromRecovery: boolean };
+type Transfer = { kind: "download" | "copy"; text: string; fromRecovery: Backup | null };
 // After a conflict retain the validated backup without a confirmation token.
 // Only an explicit new preview may bind it to the latest session.
 type Proposal = ({ backup: Backup; before: string } | { retry: Backup }) & { offerTemporary?: boolean };
@@ -90,6 +90,8 @@ export function LocalBackup({
   const picker = useRef<HTMLInputElement>(null);
   const exportButton = useRef<HTMLButtonElement>(null);
   const recoveryButton = useRef<HTMLButtonElement>(null);
+  const bindRecovery = useFocusFallback(exportButton, recoveryButton);
+  const bindDismiss = useFocusFallback(exportButton);
   const pasteButton = useRef<HTMLButtonElement>(null);
   const showTextButton = useRef<HTMLButtonElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -160,9 +162,10 @@ export function LocalBackup({
     result.scrollIntoView({ block: "nearest" });
   }, [message, proposal, retry]);
 
-  function download(backup: Backup, fromRecovery = false) {
+  function download(backup: Backup) {
     selection.current++;
     setMessage("");
+    const fromRecovery = backup === recovery ? backup : null;
     const text = JSON.stringify(backup, null, 2);
     // Browsers may silently block downloads. Offer the exact snapshot we tried to save.
     try {
@@ -181,7 +184,8 @@ export function LocalBackup({
     } else {
       setTransfer(null);
       if (!pasting) {
-        const target = transfer?.fromRecovery && recoveryButton.current ? recoveryButton.current : exportButton.current;
+        const target = transfer?.fromRecovery === recovery && recoveryButton.current
+          ? recoveryButton.current : exportButton.current;
         target?.focus();
       }
     }
@@ -301,11 +305,12 @@ export function LocalBackup({
           <p>本页有未保存的计时或时长设置。刷新或关闭前可单独导出。</p>
           <p>{MODE_NAMES[displaced.mode]} {formatTime(Math.ceil(displaced.remainingMs / 1000))} · 累计 {displaced.rounds} 轮</p>
           <BackupDurations session={recovery.session} />
-          <div className="flex flex-wrap gap-3">
-            <Button ref={recoveryButton} variant="ghost" onClick={() => download(recovery, true)}>导出未保存进度</Button>
-            <button type="button" className="underline cursor-pointer" onClick={() => {
+          {/* A second conflict can replace this pause while Space or the pointer is held. */}
+          <div key={JSON.stringify(recovery)} className="flex flex-wrap gap-3">
+            <Button ref={bindRecovery} variant="ghost" onClick={() => download(recovery)}>导出未保存进度</Button>
+            <button ref={bindDismiss} type="button" className="underline cursor-pointer" onClick={() => {
               dismissRecovery();
-              setTransfer(null);
+              if (transfer?.fromRecovery === recovery) setTransfer(null);
               exportButton.current?.focus();
             }}>忽略</button>
           </div>

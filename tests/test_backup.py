@@ -1347,6 +1347,90 @@ class BackupTest(BrowserTest):
         self.click("取消")
         self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), original)
 
+    def leave_unsaved_pause(self):
+        self.click("开始")
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        self.clock.fast_forward(12_789)
+        self.page.evaluate("""() => {
+            const write = Storage.prototype.setItem;
+            Storage.prototype.setItem = function (key, value) {
+                if (key === "pomodoro:v1") throw new DOMException("full", "QuotaExceededError");
+                write.call(this, key, value);
+            };
+            window.downloads = 0;
+            HTMLAnchorElement.prototype.click = () => downloads++;
+        }""")
+        self.click("暂停")
+        other.get_by_role("button", name="短休", exact=True).click()
+        expect(self.page.get_by_role("status")).to_have_text("短休")
+        self.open_backup()
+        expect(self.page.locator("details")).to_contain_text("专注 00:48")
+        return other
+
+    def test_held_space_cannot_dismiss_a_new_unsaved_pause(self):
+        self.check_replaced_recovery("忽略", pointer=False)
+
+    def test_held_pointer_cannot_export_a_new_unsaved_pause(self):
+        self.check_replaced_recovery("导出未保存进度", pointer=True)
+
+    def check_replaced_recovery(self, label, pointer):
+        other = self.leave_unsaved_pause()
+        self.click("开始")
+        self.clock.fast_forward(7_250)
+        self.click("暂停")
+        action = self.page.get_by_role("button", name=label)
+        action.focus()
+        if pointer:
+            action.hover()
+            self.page.mouse.down()
+        else:
+            self.page.keyboard.down("Space")
+        other.get_by_role("button", name="长休", exact=True).click()
+        expect(self.page.locator("details")).to_contain_text("短休 04:53")
+        if pointer:
+            action.hover()
+            self.page.mouse.up()
+        else:
+            self.page.keyboard.up("Space")
+        self.assertEqual(self.page.evaluate("downloads"), 0)
+        expect(action).to_be_visible()
+        if not pointer:
+            expect(self.page.get_by_role("button", name="导出备份")).to_be_focused()
+        self.click("导出未保存进度")
+        self.assertEqual(self.page.evaluate("downloads"), 1)
+        self.click("下载未开始？查看备份内容")
+        copied = self.page.get_by_role("textbox", name="备份内容", exact=True)
+        self.assertEqual(json.loads(copied.input_value())["session"]["timer"]["remainingMs"], 292_750)
+        self.click("忽略")
+        expect(copied).to_have_count(0)
+
+    def test_dismissing_one_pause_keeps_the_regular_export_available_to_copy(self):
+        self.leave_unsaved_pause()
+        self.click("导出备份")
+        self.click("忽略")
+        self.click("下载未开始？查看备份内容")
+        copied = self.page.get_by_role("textbox", name="备份内容", exact=True)
+        self.assertEqual(json.loads(copied.input_value())["session"]["timer"]["mode"], "short")
+        self.assertEqual(self.page.evaluate("downloads"), 1)
+
+    def test_dismissing_a_later_pause_keeps_an_earlier_export_intact(self):
+        other = self.leave_unsaved_pause()
+        self.click("导出未保存进度")
+        self.click("下载未开始？查看备份内容")
+        copied = self.page.get_by_role("textbox", name="备份内容", exact=True)
+        original = copied.input_value()
+        self.assertEqual(json.loads(original)["session"]["timer"]["remainingMs"], 47_211)
+        self.click("开始")
+        self.clock.fast_forward(7_250)
+        self.click("暂停")
+        other.get_by_role("button", name="长休", exact=True).click()
+        expect(self.page.locator("details")).to_contain_text("短休 04:53")
+        self.click("忽略")
+        expect(copied).to_have_value(original)
+        self.click("收起备份内容")
+        expect(self.page.get_by_role("button", name="导出备份")).to_be_focused()
+
     def test_conflicting_save_keeps_one_private_export_until_dismissed(self):
         self.click("开始")
         other = self.page.context.new_page()
