@@ -1947,6 +1947,114 @@ class BackupTest(BrowserTest):
         self.assertEqual(self.page.evaluate("scrollY"), before)
         self.check("01:00", 0)
 
+    def begin_slow_file(self, raw):
+        self.page.evaluate("""() => {
+            delete window.finishRead;
+            const read = File.prototype.text;
+            File.prototype.text = function() {
+                File.prototype.text = read;
+                return new Promise(resolve => {
+                    window.finishRead = () => read.call(this).then(resolve);
+                });
+            };
+        }""")
+        choose = self.page.get_by_role("button", name="选择备份")
+        choose.focus()
+        self.select(raw)
+        self.page.wait_for_function("typeof finishRead === 'function'")
+        return choose
+
+    def test_escape_while_reading_a_file_preserves_the_paste_draft_and_selection(self):
+        self.open_backup()
+        raw = self.download()
+        self.click("粘贴备份")
+        paste = self.page.get_by_role("textbox", name="粘贴备份内容")
+        paste.fill(raw.decode())
+        paste.evaluate("el => el.setSelectionRange(10, 36, 'backward')")
+        choose = self.begin_slow_file(raw)
+        self.clock.run_for(600)
+        expect(self.page.get_by_text("正在读取备份文件", exact=False)).to_be_visible()
+        self.page.keyboard.down("Escape")
+        self.page.keyboard.down("Escape")
+        self.page.keyboard.up("Escape")
+        self.page.evaluate("finishRead()")
+        self.clock.run_for(100)
+        expect(choose).to_be_focused()
+        expect(paste).to_have_value(raw.decode())
+        self.assertEqual(paste.evaluate("el => [el.selectionStart, el.selectionEnd, el.selectionDirection]"),
+                         [10, 36, "backward"])
+        expect(self.page.get_by_role("button", name="确认恢复")).to_have_count(0)
+        self.click("预览备份")
+        expect(self.page.get_by_role("button", name="确认恢复")).to_be_visible()
+
+    def test_escape_before_slow_file_feedback_cancels_the_preview(self):
+        self.open_backup()
+        raw = self.download()
+        self.click("开始")
+        choose = self.begin_slow_file(raw)
+        expect(self.page.get_by_role("button", name="取消读取")).to_have_count(0)
+        choose.press("Escape")
+        self.clock.run_for(700)
+        expect(self.page.get_by_role("button", name="取消读取")).to_have_count(0)
+        self.page.evaluate("finishRead()")
+        self.clock.run_for(1_300)
+        expect(self.page.get_by_role("button", name="确认恢复")).to_have_count(0)
+        self.check("00:58", 0)
+
+    def test_cancel_file_ignores_timeout_and_allows_a_new_selection(self):
+        self.open_backup()
+        raw = self.download()
+        self.click("恢复默认时长")
+        choose = self.begin_slow_file(raw)
+        self.clock.run_for(600)
+        cancel = self.page.get_by_role("button", name="取消读取")
+        expect(cancel).to_be_visible()
+        cancel.press("Space")
+        expect(choose).to_be_focused()
+        expect(cancel).to_have_count(0)
+        self.clock.run_for(8_000)
+        expect(self.page.get_by_text("浏览器无法读取文件", exact=False)).to_have_count(0)
+        self.select(raw)
+        self.click("确认恢复")
+        self.page.evaluate("finishRead()")
+        self.clock.run_for(100)
+        expect(self.page.get_by_role("button", name="确认恢复")).to_have_count(0)
+        self.check("01:00", 0)
+        self.click("撤销恢复")
+        self.check("25:00", 0)
+
+    def test_slow_file_feedback_does_not_pull_the_user_back_from_the_timer(self):
+        self.page.set_viewport_size({"width": 360, "height": 480})
+        self.open_backup()
+        raw = self.download()
+        self.begin_slow_file(raw)
+        start = self.page.get_by_role("button", name="开始", exact=True)
+        start.focus()
+        start.evaluate("el => el.scrollIntoView({block: 'center'})")
+        before = self.page.evaluate("scrollY")
+        self.clock.run_for(600)
+        expect(self.page.get_by_role("button", name="取消读取")).to_have_count(1)
+        self.page.evaluate("finishRead()")
+        expect(self.page.get_by_role("button", name="确认恢复")).to_have_count(1)
+        expect(start).to_be_focused()
+        self.assertEqual(self.page.evaluate("scrollY"), before)
+        self.check("01:00", 0)
+
+    def test_scrolling_back_to_the_timer_while_reading_keeps_the_timer_in_view(self):
+        self.page.set_viewport_size({"width": 340, "height": 480})
+        self.open_backup()
+        choose = self.begin_slow_file(self.download())
+        self.page.evaluate("window.scrollTo(0, 0)")
+        expect(choose).to_be_focused()
+        expect(self.page.locator("details")).not_to_be_in_viewport()
+        self.clock.run_for(650)
+        expect(self.page.get_by_role("button", name="取消读取")).to_have_count(1)
+        self.assertEqual(self.page.evaluate("scrollY"), 0)
+        self.page.evaluate("finishRead()")
+        expect(self.page.get_by_role("button", name="确认恢复")).to_have_count(1)
+        self.assertEqual(self.page.evaluate("scrollY"), 0)
+        expect(self.page.get_by_role("timer")).to_be_in_viewport()
+
     def test_slow_file_cannot_replace_a_newer_selection_or_reopen_a_preview(self):
         self.open_backup()
         raw = self.download()

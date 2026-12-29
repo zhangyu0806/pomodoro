@@ -81,8 +81,12 @@ function backupControlDuringEdit(target: EventTarget) {
 }
 
 function leftBackupPanel(element: HTMLElement | null) {
+  // Wheel and touch scrolling can leave focus on the file chooser even
+  // though the user has already scrolled back up to the timer.
+  const panel = element?.closest("details");
+  if (panel && panel.getBoundingClientRect().top >= window.innerHeight) return true;
   const active = document.activeElement;
-  return active && active !== document.body && !element?.closest("details")?.contains(active);
+  return active && active !== document.body && !panel?.contains(active);
 }
 
 export function LocalBackup({
@@ -99,10 +103,13 @@ export function LocalBackup({
   const input = useRef<HTMLTextAreaElement>(null);
   const output = useRef<HTMLTextAreaElement>(null);
   const chooseButton = useRef<HTMLButtonElement>(null);
+  const readFeedback = useRef<HTMLDivElement>(null);
   const comparison = useRef<HTMLDivElement>(null);
   const feedback = useRef<HTMLDivElement>(null);
   const undoButton = useFocusFallback(chooseButton);
-  const selection = useRef(0);
+  const cancelButton = useFocusFallback(chooseButton);
+  const selection = useRef<{ notice?: number } | null>(null);
+  const [slowFile, setSlowFile] = useState(false);
   const [open, setOpen] = useState(false);
   const [proposal, setProposal] = useState<Proposal | null>(null);
   const preview = proposal && "before" in proposal ? proposal : null;
@@ -159,13 +166,23 @@ export function LocalBackup({
   // Keep the result and its next action together. A slow file read should
   // not pull someone back here after they return to the timer.
   useLayoutEffect(() => {
-    const result = feedback.current;
-    if ((!message && !retry) || !result || leftBackupPanel(result)) return;
+    if (!slowFile && !message && !retry) return;
+    const result = slowFile ? readFeedback.current : feedback.current;
+    if (!result || leftBackupPanel(result)) return;
     result.scrollIntoView({ block: "nearest" });
-  }, [message, proposal, retry]);
+  }, [message, proposal, retry, slowFile]);
+
+  // File.text() can still resolve after the user cancels. Invalidate both
+  // the result and its delayed notice without touching an existing draft.
+  function cancelRead() {
+    if (!selection.current) return;
+    window.clearTimeout(selection.current.notice);
+    selection.current = null;
+    setSlowFile(false);
+  }
 
   function download(backup: Backup) {
-    selection.current++;
+    cancelRead();
     setMessage("");
     const fromRecovery = backup === recovery ? backup : null;
     const text = JSON.stringify(backup, null, 2);
@@ -179,7 +196,7 @@ export function LocalBackup({
   }
 
   function closeTransfer() {
-    selection.current++;
+    cancelRead();
     if (showPaste) {
       setPasting(false);
       pasteButton.current?.focus();
@@ -195,12 +212,17 @@ export function LocalBackup({
   }
 
   async function choose(source: File | string) {
-    const request = ++selection.current;
+    cancelRead();
+    const request = {
+      notice: typeof source === "string" ? undefined : window.setTimeout(() => setSlowFile(true), 500),
+    };
+    selection.current = request;
     const before = reviewSnapshot();
     setProposal(null);
     setMessage("");
     const backup = await readBackup(source);
     if (request !== selection.current) return;
+    cancelRead();
     if (backup === "unreadable") {
       setMessage("浏览器无法读取文件。请复制文件中的完整 JSON 内容，使用「粘贴备份」。");
       return;
@@ -247,6 +269,7 @@ export function LocalBackup({
 
   function undoRestore() {
     if (!undo) return;
+    cancelRead();
     const restored = applyBackup(undo.previous, undo.after);
     if (!restored || restored === "unavailable") {
       if (!restored) setUndo(null);
@@ -286,7 +309,10 @@ export function LocalBackup({
       onKeyDown={(event) => {
         // A held Escape must not discard the draft or preview just uncovered.
         if (event.key !== "Escape" || event.repeat || event.nativeEvent.isComposing) return;
-        if (showPaste || transfer?.kind === "copy") {
+        if (selection.current?.notice !== undefined) {
+          event.preventDefault();
+          cancelRead();
+        } else if (showPaste || transfer?.kind === "copy") {
           event.preventDefault();
           closeTransfer();
         } else if (proposal) {
@@ -297,7 +323,7 @@ export function LocalBackup({
       onToggle={(event) => {
         setOpen(event.currentTarget.open);
         if (!event.currentTarget.open) {
-          selection.current++;
+          cancelRead();
           setPasting(false);
           setTransfer(null);
           setProposal(null);
@@ -334,7 +360,7 @@ export function LocalBackup({
           <button ref={pasteButton} type="button" className="underline cursor-pointer" aria-expanded={showPaste}
             onClick={() => {
               if (showPaste) return closeTransfer();
-              selection.current++;
+              cancelRead();
               setProposal(null);
               setMessage("");
               setTransfer(null);
@@ -352,10 +378,20 @@ export function LocalBackup({
           }}
         />
       </div>
+      <div aria-live="polite">
+        {slowFile && (
+          <div ref={readFeedback} className="mt-3 flex flex-wrap items-center gap-2 scroll-my-2">
+            <span>正在读取备份文件…</span>
+            <button ref={cancelButton} type="button" className="underline cursor-pointer" onClick={cancelRead}>
+              取消读取
+            </button>
+          </div>
+        )}
+      </div>
       {transfer?.kind === "download" && (
         <button ref={showTextButton} type="button" className="mt-3 scroll-my-2 underline cursor-pointer"
           onClick={() => {
-            selection.current++;
+            cancelRead();
             setTransfer({ ...transfer, kind: "copy" });
           }}>
           下载未开始？查看备份内容
@@ -377,7 +413,7 @@ export function LocalBackup({
             spellCheck={false} autoComplete="off" autoCapitalize="none" autoCorrect="off"
             onChange={() => {
               // A read of the previous draft may still be pending.
-              selection.current++;
+              cancelRead();
               setMessage("");
             }}
             maxLength={MAX_BACKUP_BYTES + 1} placeholder="在此粘贴完整的番茄钟 JSON 备份" />
