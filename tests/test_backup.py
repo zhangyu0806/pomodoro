@@ -439,6 +439,55 @@ class BackupTest(BrowserTest):
         expect(text).to_have_count(0)
         expect(export).to_be_focused()
 
+    def block_blob_reads(self):
+        self.page.evaluate("""() => {
+            Blob.prototype.text = async () => { throw new DOMException('offline', 'NotReadableError'); };
+        }""")
+
+    def test_unreadable_file_offers_pasting_without_replacing_the_timer(self):
+        self.click("开始")
+        self.clock.fast_forward(12_789)
+        self.click("暂停")
+        self.open_backup()
+        raw = self.download()
+        self.click("重置")
+        self.block_blob_reads()
+        self.select(raw)
+        expect(self.page.get_by_text("浏览器无法读取文件", exact=False)).to_contain_text("粘贴备份")
+        expect(self.page.get_by_role("button", name="确认恢复")).to_have_count(0)
+        self.check("01:00", 0)
+        self.click("粘贴备份")
+        self.page.get_by_role("textbox", name="粘贴备份内容").fill(raw.decode())
+        self.click("预览备份")
+        self.click("确认恢复")
+        self.check("00:48", 0)
+        self.assertEqual(self.page.evaluate("JSON.parse(localStorage.getItem('pomodoro:v1')).timer.remainingMs"),
+                         47_211)
+        self.click("撤销恢复")
+        self.check("01:00", 0)
+
+    def test_paste_when_blob_reads_fail_still_checks_utf8_bytes_and_format(self):
+        self.open_backup()
+        raw = json.loads(self.download())
+        self.click("恢复默认时长")
+        self.block_blob_reads()
+        self.click("粘贴备份")
+        field = self.page.get_by_role("textbox", name="粘贴备份内容")
+        oversized = json.dumps({**raw, "extra": "钟" * 5500}, ensure_ascii=False)
+        self.assertLess(len(oversized), 16384)
+        self.assertGreater(len(oversized.encode()), 16384)
+        for invalid in (oversized, json.dumps({**raw, "format": "unknown"})):
+            field.fill(invalid)
+            self.click("预览备份")
+            expect(self.page.get_by_text("无法读取这份备份", exact=False)).to_be_visible()
+            expect(self.page.get_by_role("button", name="确认恢复")).to_have_count(0)
+            expect(field).to_have_value(invalid)
+            self.check("25:00", 0)
+        field.fill(json.dumps(raw).ljust(16384))
+        self.click("预览备份")
+        self.click("确认恢复")
+        self.check("01:00", 0)
+
     def test_pasted_text_cannot_bypass_limits_or_conflict_checks(self):
         self.open_backup()
         raw = self.download().decode()

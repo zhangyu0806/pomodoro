@@ -192,13 +192,17 @@ export function LocalBackup({
     setMessage("");
   }
 
-  async function choose(file: Blob) {
+  async function choose(source: File | string) {
     const request = ++selection.current;
     const before = reviewSnapshot();
     setProposal(null);
     setMessage("");
-    const backup = await readBackup(file);
+    const backup = await readBackup(source);
     if (request !== selection.current) return;
+    if (backup === "unreadable") {
+      setMessage("浏览器无法读取文件。请复制文件中的完整 JSON 内容，使用「粘贴备份」。");
+      return;
+    }
     setMessage(backup ? "" : "无法读取这份备份，请检查番茄钟 JSON 内容是否完整。");
     if (backup) {
       if (showPaste && !leftBackupPanel(input.current)) chooseButton.current?.focus();
@@ -375,7 +379,7 @@ export function LocalBackup({
             }}
             maxLength={MAX_BACKUP_BYTES + 1} placeholder="在此粘贴完整的番茄钟 JSON 备份" />
           <Button variant="ghost" onClick={() => {
-            if (input.current) void choose(new Blob([input.current.value]));
+            if (input.current) void choose(input.current.value);
           }}>预览备份</Button>
         </div>
       )}

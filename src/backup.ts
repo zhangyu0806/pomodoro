@@ -26,10 +26,20 @@ export function createBackup({ durations, timer }: Session, createdAt = Date.now
 }
 
 // Reject a damaged file as a whole. Partial recovery is only for the browser's own save.
-export async function readBackup(file: Blob): Promise<Backup | null> {
+export async function readBackup(source: File | string): Promise<Backup | "unreadable" | null> {
+  const file = typeof source === "string" ? new Blob([source]) : source;
   if (file.size > MAX_BACKUP_BYTES) return null;
+  let text: string;
   try {
-    const { format, createdAt, session }: Backup = JSON.parse(await file.text());
+    text = await file.text();
+  } catch {
+    // Offline WebKit can reject even in-memory Blob reads. The original
+    // paste has already passed the same UTF-8 byte limit as a file.
+    if (typeof source !== "string") return "unreadable";
+    text = source.replace(/^\uFEFF/, "");
+  }
+  try {
+    const { format, createdAt, session }: Backup = JSON.parse(text);
     if (format !== FORMAT || !Number.isSafeInteger(createdAt) || createdAt <= 0 ||
         !Number.isFinite(new Date(createdAt).getTime())) return null;
     const { durations, timer } = session;
