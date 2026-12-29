@@ -1121,6 +1121,58 @@ class TimerTest(BrowserTest):
         self.assertEqual(self.page.evaluate("notices"), ["短休已结束。可以开始专注。"])
         self.check_today(1, 1)
 
+    def test_full_store_does_not_replay_when_the_primary_database_later_stalls(self):
+        self.check_primary_receipt(reload=False)
+
+    def test_reload_during_a_primary_stall_recognizes_the_latest_notice(self):
+        self.check_primary_receipt(reload=True)
+
+    def check_primary_receipt(self, reload):
+        self.watch_completion(self.page)
+        self.page.evaluate("attend(true, true)")
+        self.page.get_by_role("slider", name="短休时长").press("Home")
+        self.click("开始")
+        self.page.evaluate("""() => {
+            const set = Storage.prototype.setItem;
+            Storage.prototype.setItem = function (key, value) {
+                if (key.startsWith("pomodoro:announced")) throw new DOMException("full", "QuotaExceededError");
+                set.call(this, key, value);
+            };
+        }""")
+        self.clock.fast_forward(60_000)
+        self.page.wait_for_function("notices.length === 1", polling=20)
+        self.check_today(1, 1)
+        if reload:
+            self.click("开始短休")
+            self.clock.fast_forward(60_000)
+            self.page.wait_for_function("notices.length === 2", polling=20)
+        self.page.evaluate("attend(false, false)")
+        self.assertIsNone(self.page.evaluate("localStorage.getItem('pomodoro:announced')"))
+        other = self.page.context.new_page()
+        other.add_init_script("document.hasFocus = () => false")
+        if reload:
+            other.goto(BASE)
+        self.hold_notice_database()
+        if reload:
+            other.reload()
+        else:
+            other.goto(BASE)
+        status = "短休已结束" if reload else "专注已完成"
+        expect(other.get_by_role("status")).to_have_text(status)
+        self.watch_completion(other)
+        other.evaluate("attend(true, true)")
+        self.clock.run_for(3_000)
+        other.wait_for_function("localStorage.getItem('pomodoro:announced') !== null", polling=20)
+        self.page.evaluate("releaseNotice()")
+        self.page.wait_for_function("window.released")
+        self.assertEqual(other.evaluate("notices"), [])
+        self.assertEqual(len(self.page.evaluate("notices")), 2 if reload else 1)
+        other.get_by_role("button", name="开始专注" if reload else "开始短休").click()
+        self.clock.fast_forward(60_000)
+        other.wait_for_function("notices.length === 1", polling=20)
+        self.assertIn("专注已完成" if reload else "短休已结束", other.evaluate("notices[0]"))
+        self.check_today(2 if reload else 1, 2 if reload else 1)
+
     def test_blocked_retry_lookup_still_allows_a_prompt_primary_claim(self):
         self.hold_notice_database(retry=True)
         self.watch_completion(self.page)

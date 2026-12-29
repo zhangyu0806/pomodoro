@@ -18,7 +18,7 @@ function remember(id: string) {
 
 // Two foreground windows may both read the old localStorage value. Use a
 // transaction to serialize their claims, retaining only the last run ID.
-function claim(name: string, id: string, take: (alreadyTaken: boolean, empty?: boolean) => boolean) {
+function claim(name: string, id: string, take: (alreadyTaken: boolean, previous?: string) => boolean) {
   const fallback = () => take(false);
   try {
     const request = indexedDB.open(name, 1);
@@ -32,7 +32,7 @@ function claim(name: string, id: string, take: (alreadyTaken: boolean, empty?: b
         const last = store.get("last");
         tx.onabort = fallback;
         last.onsuccess = () => {
-          if (take(last.result === id, last.result === undefined)) store.put(id, "last");
+          if (take(last.result === id, last.result)) store.put(id, "last");
         };
       } catch {
         fallback();
@@ -139,10 +139,10 @@ function claimWhileVisible(
     window.clearTimeout(lookup);
     signal.removeEventListener("abort", cancel);
   }
-  function finish(alreadyTaken: boolean, empty = false) {
+  function finish(alreadyTaken: boolean, previous?: string) {
     // A fallback can win while the other transaction is still opening.
     // Fill an empty record without replaying or overwriting a newer round.
-    if (waiting.signal.aborted) return delivered && empty;
+    if (waiting.signal.aborted) return delivered && previous === undefined;
     cancel();
     delivered = take(alreadyTaken);
     return delivered;
@@ -195,17 +195,27 @@ function claimWhileVisible(
   // A full store and a blocked primary database can leave the retry
   // database as the only receipt after a reload. Check it before claiming,
   // but don't let a queued upgrade there stall the primary transaction.
-  function startClaim() {
+  function startClaim(retryReceipt?: string) {
     if (lookup === undefined || waiting.signal.aborted) return;
     window.clearTimeout(lookup);
     lookup = undefined;
-    claim(ANNOUNCED, id, finish);
+    claim(ANNOUNCED, id, (taken, previous) => {
+      const active = !waiting.signal.aborted;
+      const save = finish(taken, previous);
+      if (active && save && readStorage(PENDING) !== id && readStorage(ANNOUNCED) !== id) {
+        // A full store can leave the main database as the only receipt.
+        // Protect a reload while it is blocked, without replacing a newer
+        // round that arrived after the retry lookup (or during its timeout).
+        claim(RETRY, id, (_, last) => last === retryReceipt);
+      }
+      return save;
+    });
   }
   if (!waiting.signal.aborted) {
     lookup = window.setTimeout(startClaim, 120);
-    claim(RETRY, id, alreadyTaken => {
-      if (alreadyTaken) return finish(true);
-      startClaim();
+    claim(RETRY, id, (alreadyTaken, previous) => {
+      if (alreadyTaken) return finish(true, previous);
+      startClaim(previous);
       return false;
     });
   }
