@@ -1707,6 +1707,25 @@ class TimerTest(BrowserTest):
         self.check("60:00", 0)
         expect(field).to_have_value("60")
 
+    def test_minute_shortcuts_wait_until_composition_finishes(self):
+        field = self.page.get_by_role("spinbutton", name="专注分钟数")
+        slider = self.page.get_by_role("slider", name="专注时长")
+        for key, final in (("Escape", "3"), ("Enter", "37")):
+            field.fill("32")
+            self.assertTrue(field.evaluate("""(el, key) => el.dispatchEvent(new KeyboardEvent("keydown", {
+                key, bubbles: true, cancelable: true, isComposing: true,
+            }))""", key))
+            expect(field).to_be_focused()
+            expect(field).to_have_value("32")
+            expect(slider).to_have_value("1")
+            self.check("01:00", 0)
+            field.fill(final)
+            field.press(key)
+            expected = "1" if key == "Escape" else final
+            expect(field).to_have_value(expected)
+            expect(slider).to_have_value(expected)
+            self.check(f"{int(expected):02}:00", 0)
+
     def test_exact_minutes_commit_only_on_enter_or_blur(self):
         field = self.page.get_by_role("spinbutton", name="专注分钟数")
         slider = self.page.get_by_role("slider", name="专注时长")

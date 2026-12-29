@@ -45,6 +45,8 @@ export function MinuteInput({ label, minutes, describedBy, onCommit }: Props) {
         }}
         onChange={(event) => setDraft(event.currentTarget.value)}
         onKeyDown={(event) => {
+          // Let the input method confirm or cancel its own pending digits.
+          if (event.nativeEvent.isComposing) return;
           if (event.key === "Escape") setDraft(null);
           if (event.key === "Enter" && event.currentTarget.reportValidity()) event.currentTarget.blur();
         }}
