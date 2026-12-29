@@ -13,6 +13,72 @@ from playwright.sync_api import expect, sync_playwright
 
 
 class StandaloneTest(unittest.TestCase):
+    @contextmanager
+    def file_window(self):
+        with TemporaryDirectory(prefix="pomo-") as directory, sync_playwright() as playwright:
+            target = Path(directory) / "番茄钟.html"
+            target.write_bytes((Path(__file__).resolve().parents[1] / "dist" / "pomodoro.html").read_bytes())
+            engine = getattr(playwright, os.environ.get("POMODORO_BROWSER", "chromium"))
+            with closing(engine.launch()) as browser, closing(browser.new_context()) as context:
+                yield context.new_page(), target.as_uri()
+
+    def test_keyboard_activation_survives_switching_file_windows(self):
+        with self.file_window() as (page, url):
+            page.goto(url)
+            page.get_by_role("button", name="开始", exact=True).click()
+            page.evaluate("""() => {
+                window.activations = [];
+                addEventListener('click', e => activations.push(e.isTrusted), true);
+            }""")
+
+            def press_after_switch(control, key, interact=False):
+                control.focus()
+                other = page.context.new_page()
+                other.goto(page.url)
+                if interact:
+                    other.get_by_role("button", name="近 7 天", exact=True).click()
+                page.bring_to_front()
+                page.wait_for_function("document.hasFocus()")
+                # Refocusing here would mask the lost native activation.
+                self.assertTrue(control.evaluate("el => el === document.activeElement"))
+                page.keyboard.press(key)
+                self.assertEqual(page.evaluate("activations.splice(0)"), [True])
+                other.close()
+
+            press_after_switch(page.get_by_role("button", name="暂停"), "Space", interact=True)
+            expect(page.get_by_role("status")).to_have_text("专注已暂停")
+            press_after_switch(page.get_by_role("button", name="继续"), "Enter")
+            expect(page.get_by_role("status")).to_have_text("专注中")
+            press_after_switch(page.locator("summary"), "Enter", interact=True)
+            expect(page.get_by_role("button", name="导出备份")).to_be_visible()
+            press_after_switch(page.locator("summary"), "Space")
+            expect(page.get_by_role("button", name="导出备份")).to_be_hidden()
+
+    def test_space_released_after_another_file_pauses_updates_without_resuming(self):
+        with self.file_window() as (page, url):
+            start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+            page.clock.install(time=start)
+            page.clock.pause_at(start + timedelta(seconds=1))
+            page.add_init_script("""for (const name of ['storage', 'focus', 'visibilitychange', 'pageshow']) {
+                addEventListener(name, e => e.stopImmediatePropagation(), true);
+            }""")
+            page.goto(url)
+            page.get_by_role("button", name="开始", exact=True).click()
+            page.clock.fast_forward(5000)
+            page.get_by_role("button", name="暂停").focus()
+            other = page.context.new_page()
+            other.goto(page.url)
+            page.bring_to_front()
+            page.keyboard.down("Space")
+            other.get_by_role("button", name="暂停").click()
+            expect(other.get_by_role("status")).to_have_text("专注已暂停")
+            saved = other.evaluate("localStorage.getItem('pomodoro:v1')")
+            expect(page.get_by_role("status")).to_have_text("专注中")
+            page.keyboard.up("Space")
+            expect(page.get_by_role("status")).to_have_text("专注已暂停")
+            self.assertEqual(saved, page.evaluate("localStorage.getItem('pomodoro:v1')"))
+            expect(page.get_by_role("timer")).to_have_text("24:55")
+
     def test_keyboard_focus_after_replay_disappears_in_a_shared_file(self):
         with TemporaryDirectory(prefix="pomo-") as directory, sync_playwright() as playwright:
             target = Path(directory) / "番茄钟.html"

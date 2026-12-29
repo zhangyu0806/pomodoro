@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type HTMLAttributes } from "react";
+import { useEffect, useLayoutEffect, useRef, type HTMLAttributes, type KeyboardEvent } from "react";
 import { flushSync } from "react-dom";
 import { Button } from "./components/Button";
 import { CompletionReturn } from "./components/CompletionReturn";
@@ -12,6 +12,19 @@ import { useTimer } from "./hooks/useTimer";
 import { formatTime, MODES, MODE_NAMES, type Mode } from "./session";
 
 const hintStyle = "type-label [--tracking-wide:var(--tracking-normal)] tabular-nums text-[var(--color-text-muted)] text-center";
+
+function unfocusedFileControl(event: KeyboardEvent) {
+  if (location.protocol !== "file:" || !event.isTrusted || event.defaultPrevented || event.repeat ||
+      event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey ||
+      (event.key !== " " && event.key !== "Enter")) return;
+  // After switching file windows Firefox can still send keys to the active
+  // element without giving it :focus.
+  const control = event.target;
+  if (!(control instanceof HTMLElement) || !control.matches("button, summary") ||
+      control !== document.activeElement || control.matches(":focus") ||
+      document.visibilityState !== "visible" || !document.hasFocus()) return;
+  return control;
+}
 
 function FinishTime({ deadline, today }: { deadline: number; today: string }) {
   const end = new Date(deadline);
@@ -48,6 +61,23 @@ export default function App() {
   const title = finished ? status : `${time} ${status}`;
   const finishHint = running ? "finish-time" : undefined;
   const durationHint = (m: Mode) => mode === m && durationChanged ? "next-duration" : undefined;
+
+  function handleFileKey(event: KeyboardEvent) {
+    const control = unfocusedFileControl(event);
+    if (!control) return;
+    // Losing focus while holding Space cancels the click. Read any pause
+    // from the other window, but never activate a control on its behalf.
+    if (event.type === "keyup") {
+      if (event.key === " ") checkFileSession();
+      return;
+    }
+    control.blur();
+    // If the other window had focus, the first request can leave focus on
+    // the body. Retry once before the browser handles this press.
+    for (let attempt = 0; attempt < 2 && control.isConnected && document.activeElement === document.body; attempt++) {
+      control.focus({ preventScroll: true });
+    }
+  }
 
   // Space and pointer clicks activate on release. Keep focus on the same
   // button, but never turn a held Pause into Start break or Undo into Reset.
@@ -148,7 +178,8 @@ export default function App() {
   }, [checkFileSession, syncPreferences, completion, saveStatus]);
 
   return (
-    <div className="@container min-h-screen bg-[var(--color-bg)] text-[var(--color-text)]">
+    <div className="@container min-h-screen bg-[var(--color-bg)] text-[var(--color-text)]"
+      onKeyDownCapture={handleFileKey} onKeyUpCapture={handleFileKey}>
       <header className="flex items-center gap-3 px-6 py-4 narrow:gap-2 narrow:px-2 narrow:py-1 border-b-[1.5px] border-[var(--color-border)]">
         <span className="type-h3">番茄钟</span>
         <span className="type-label text-[var(--color-text-muted)] narrow:hidden">FOCUS TIMER</span>
