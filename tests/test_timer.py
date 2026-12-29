@@ -2622,6 +2622,38 @@ class TimerTest(BrowserTest):
         self.clock.fast_forward(55_000)
         self.check_today(1, 1)
 
+    def test_reset_undo_expires_after_an_unseen_start_and_second_reset(self):
+        self.check_expired_undo(switch=False)
+
+    def test_switch_undo_expires_after_an_unseen_start_and_reset_of_the_break(self):
+        self.check_expired_undo(switch=True)
+
+    def check_expired_undo(self, switch):
+        self.click("开始")
+        self.clock.fast_forward(12_789)
+        if switch:
+            self.click("暂停")
+        other = self.delay_tab_events()
+        self.click("短休" if switch else "重置")
+        mode = "短休" if switch else "专注"
+        expect(other.get_by_role("status")).to_have_text(mode)
+        undo = self.page.get_by_role("button", name="撤销切换" if switch else "撤销重置")
+        expect(undo).to_be_visible()
+        saved = "localStorage.getItem('pomodoro:v1')"
+        before = other.evaluate(saved)
+        other.get_by_role("button", name="开始", exact=True).click()
+        other.get_by_role("button", name="重置").click()
+        self.assertEqual(other.evaluate(saved), before)
+        if switch:
+            undo.press("Space")
+        else:
+            undo.click()
+        self.assertEqual(other.evaluate(saved), before)
+        expect(undo).to_have_count(0)
+        expect(self.page.get_by_role("status")).to_have_text(mode)
+        self.click("开始")
+        expect(self.page.get_by_role("status")).to_have_text(mode + "中")
+
     def test_reset_undo_ends_on_edit_new_round_or_reload(self):
         undo = self.page.get_by_role("button", name="撤销重置")
         for action in ("edit", "start", "reload"):

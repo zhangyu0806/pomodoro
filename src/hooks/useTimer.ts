@@ -14,7 +14,11 @@ const CHECKPOINT = "pomodoro:checkpoint";
 const LONG_BREAK_INTERVAL = 4;
 
 // Only this page can undo a discard. Statistics stay in the current timer.
-type TimerView = Session & { discarded?: Pick<Timer, "mode" | "durationMs" | "remainingMs" | "runId"> };
+type Discarded = {
+  previous: Pick<Timer, "mode" | "durationMs" | "remainingMs" | "runId">;
+  lastStart?: string | null;
+};
+type TimerView = Session & { discarded?: Discarded };
 type PendingSave = { value: string; hasRecovery?: boolean };
 
 function settle(saved: Session): Session {
@@ -36,6 +40,25 @@ function savedSession({ durations, timer }: Session) {
 }
 
 const EMPTY_SESSION = savedSession(readSession(null));
+
+// Even a full start and reset in another window can leave identical saved
+// bytes. Only the run ID matters, not when a tab last observed its clock.
+function checkpointRun(): string | null | undefined {
+  const point = readStorage(CHECKPOINT);
+  if (!point) return point;
+  try {
+    const id = JSON.parse(point)?.runId;
+    return typeof id === "string" ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+function expiredDiscard(lastStart: Discarded["lastStart"]) {
+  if (lastStart === undefined) return false;
+  const latest = checkpointRun();
+  return !!latest && latest !== lastStart;
+}
 
 // Pauses and imported completions have no shared run ID. Two backups can
 // show the same time and round count but carry different work. Exclude
@@ -161,6 +184,7 @@ export function useTimer() {
   const week = useMemo(() => recentDays(today, totals), [today, totals]);
   const running = deadline !== null;
   const paused = isPaused(timer);
+  const discardedAt = discarded?.lastStart;
   const savedProgress = progressKey(timer);
   // Completed focus rounds have already been credited, including after a reload.
   const focusRound = remainingMs === 0 ? rounds : rounds + 1;
@@ -184,7 +208,7 @@ export function useTimer() {
       return null;
     }
     let received: Session | null = null;
-    if (raw !== stored.current) {
+    if (raw !== stored.current || expiredDiscard(discardedAt)) {
       // Compare the saved round before catching up. A settings edit can be
       // older than the deadline without any other tab having credited it.
       const latest = readSession(raw, readStorage(CHECKPOINT), clock.correct);
@@ -221,7 +245,7 @@ export function useTimer() {
     unsaved.current = null;
     setSaveStatus("saved");
     return received;
-  }, [readClock, pageOnly, runId]);
+  }, [readClock, pageOnly, runId, discardedAt]);
 
   // Browser events can run just before a click. Publish the received
   // session and its handlers together: otherwise stored.current already
@@ -246,8 +270,8 @@ export function useTimer() {
       if (!previous || (!paused && (!runId || rawSession(previous)?.timer?.runId !== runId))) return;
     }
     const raw = readStorage(KEY);
-    if (raw !== undefined && raw !== stored.current) return receive();
-  }, [receive, pageOnly, paused, runId, completedRun]);
+    if (raw !== undefined && (raw !== stored.current || expiredDiscard(discardedAt))) return receive();
+  }, [receive, pageOnly, paused, runId, completedRun, discardedAt]);
 
   // A user action may arrive before the first timer callback after sleep.
   // Settle the original round before editing settings or exporting a copy.
@@ -271,14 +295,7 @@ export function useTimer() {
   // Compare only the run, since another tab may refresh its observation.
   function lastStart(current = timer): string | null | undefined {
     if (pageOnly || current.deadline !== null || current.remainingMs === 0) return;
-    const point = readStorage(CHECKPOINT);
-    if (!point) return point;
-    try {
-      const id = JSON.parse(point)?.runId;
-      return typeof id === "string" ? id : null;
-    } catch {
-      return null;
-    }
+    return checkpointRun();
   }
 
   function sessionForExport() {
@@ -339,6 +356,7 @@ export function useTimer() {
   function switchMode(next: Mode) {
     if (!syncTimerAction()) return;
     const { now, update } = readClock();
+    const source = pageOnly ? undefined : checkpointRun();
     reschedule.current?.(now, null);
     setSession(({ durations, timer }) => {
       const prior = update(timer);
@@ -346,7 +364,7 @@ export function useTimer() {
       return {
         durations, timer: freshTimer(next, durations[next], prior),
         discarded: prior.deadline !== null || isPaused(prior)
-          ? { mode, durationMs, remainingMs, runId: prior.runId } : undefined,
+          ? { previous: { mode, durationMs, remainingMs, runId: prior.runId }, lastStart: source } : undefined,
       };
     });
   }
@@ -354,7 +372,7 @@ export function useTimer() {
   function undoDiscard() {
     if (!discarded || sync()) return false;
     reschedule.current?.(Date.now(), null);
-    setSession({ durations, timer: { ...timer, ...discarded, paused: true } });
+    setSession({ durations, timer: { ...timer, ...discarded.previous, paused: true } });
     return true;
   }
 
@@ -512,7 +530,7 @@ export function useTimer() {
       if (pending.current) pending.current.hasRecovery = false;
       setRecovery(null);
     },
-    nextMode, startNext, discarded, undoDiscard, durationChanged: durations[mode] * 60_000 !== durationMs,
+    nextMode, startNext, discarded: discarded?.previous, undoDiscard, durationChanged: durations[mode] * 60_000 !== durationMs,
     hasCustomDurations: MODES.some((m) => durations[m] !== DEFAULTS[m]),
     deadline, runId: running ? runId : completedRun, savedProgress,
     remaining: Math.ceil(remainingMs / 1000),
