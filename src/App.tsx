@@ -62,13 +62,18 @@ export default function App() {
   const finishHint = running ? "finish-time" : undefined;
   const durationHint = (m: Mode) => mode === m && durationChanged ? "next-duration" : undefined;
 
+  const enterFromControl = useRef(false);
   function handleControlKey(event: KeyboardEvent) {
-    // Enter repeats can toggle a panel back shut or activate a new button
-    // after focus moves. Leave text editing and slider keys native.
-    if (event.key === "Enter" && event.repeat &&
-        event.target instanceof HTMLElement && event.target.matches("button, summary")) {
-      event.preventDefault();
-      return;
+    // Closing an export returns focus to the selected paste draft before
+    // Enter is released. Repeats still belong to the original control.
+    if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+      const onControl = event.target instanceof HTMLElement && event.target.matches("button, summary");
+      if (!event.repeat) {
+        enterFromControl.current = event.type === "keydown" && onControl;
+      } else if (onControl || enterFromControl.current) {
+        event.preventDefault();
+        return;
+      }
     }
     const control = unfocusedFileControl(event);
     if (!control) return;

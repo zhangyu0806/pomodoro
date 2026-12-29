@@ -1558,6 +1558,48 @@ class BackupTest(BrowserTest):
         self.check("02:00", 0)
         self.assertEqual(choosers, [])
 
+    def test_held_enter_cannot_overwrite_the_paste_selection_when_closing_an_export(self):
+        self.open_backup()
+        backup = json.loads(self.download())
+        backup["session"]["durations"]["short"] = 11
+        text = json.dumps(backup, indent=2)
+        self.click("粘贴备份")
+        draft = self.page.get_by_role("textbox", name="粘贴备份内容")
+        draft.fill(text)
+        draft.evaluate("el => el.setSelectionRange(10, 36, 'backward')")
+        self.page.evaluate("() => { URL.createObjectURL = () => { throw new Error('blocked'); }; }")
+        self.click("导出备份")
+        self.page.get_by_role("button", name="收起备份内容").focus()
+        self.page.keyboard.down("Enter")
+        expect(draft).to_be_focused()
+        for _ in range(3):
+            self.page.keyboard.down("Enter")
+        self.page.keyboard.up("Enter")
+        expect(draft).to_have_value(text)
+        selection = draft.evaluate("el => [el.selectionStart, el.selectionEnd, el.selectionDirection]")
+        self.assertEqual(selection, [10, 36, "backward"])
+        self.click("预览备份")
+        self.click("确认恢复")
+        expect(self.page.get_by_role("spinbutton", name="短休分钟数")).to_have_value("11")
+
+    def test_enter_held_while_opening_the_paste_editor_is_not_a_newline(self):
+        self.open_backup()
+        self.page.get_by_role("button", name="粘贴备份").focus()
+        self.page.keyboard.down("Enter")
+        draft = self.page.get_by_role("textbox", name="粘贴备份内容")
+        expect(draft).to_be_focused()
+        # A composition key belongs to the editor, even while a control key is held.
+        self.assertTrue(draft.evaluate("""el => el.dispatchEvent(new KeyboardEvent("keydown", {
+            bubbles: true, cancelable: true, isComposing: true, key: "Enter", repeat: true
+        }))"""))
+        self.page.keyboard.down("Enter")
+        self.page.keyboard.up("Enter")
+        expect(draft).to_have_value("")
+        for _ in range(3):
+            self.page.keyboard.down("Enter")
+        self.page.keyboard.up("Enter")
+        expect(draft).to_have_value("\n\n\n")
+
     def test_held_enter_does_not_reopen_file_picker_after_confirm_or_undo(self):
         choosers = []
         self.page.on("filechooser", lambda dialog: choosers.append(dialog))
