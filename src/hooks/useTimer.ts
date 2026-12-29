@@ -393,16 +393,16 @@ export function useTimer() {
       return left;
     };
     // The deadline measures elapsed time. Callbacks only refresh the display.
-    const refresh = (event?: Event | "checkpoint") => {
+    const refresh = (reason?: "checkpoint" | "resume") => {
       const clock = readClock();
       const { now, target, update } = clock;
       const left = schedule(now, target);
-      // Checkpoints already run in a layout effect or a synchronous pagehide.
-      if (event || left <= 0 || target !== deadline) {
-        if (event === "checkpoint" ? sync(clock) : receive(clock)) return;
+      // Only a scheduled tick runs outside a layout effect or flushSync.
+      if (reason || left <= 0 || target !== deadline) {
+        if (reason ? sync(clock) : receive(clock)) return;
       }
       if (deadline === null) return;
-      if (!pageOnly && event === "checkpoint" && target === deadline && left > 0) {
+      if (!pageOnly && reason === "checkpoint" && target === deadline && left > 0) {
         // Failed settings can coexist with this run. A failed new start must
         // leave the last observation of the browser's actual run intact.
         const raw = readStorage(KEY);
@@ -416,11 +416,11 @@ export function useTimer() {
         : state);
     };
     const onPageState = (event: Event) => {
-      // Hidden may be the last event before a browser discards the tab. Commit
-      // clock corrections and check for newer edits before saving the remainder.
-      if (event.type === "pagehide" || document.visibilityState === "hidden") {
-        flushSync(() => refresh("checkpoint"));
-      } else refresh(event);
+      // Save before a tab can be discarded. On return, commit the calendar,
+      // countdown and title together before the browser paints the page.
+      const leaving = event.type === "pagehide" ||
+        (event.type === "visibilitychange" && document.visibilityState === "hidden");
+      flushSync(() => refresh(leaving ? "checkpoint" : "resume"));
     };
     const onStorage = (event: StorageEvent) => {
       if (event.key === KEY || event.key === null) receive();
@@ -430,16 +430,16 @@ export function useTimer() {
     // An edit may already have arrived between first render and subscription.
     refresh("checkpoint");
     document.addEventListener("visibilitychange", onPageState);
-    window.addEventListener("pageshow", refresh);
-    window.addEventListener("focus", refresh);
+    window.addEventListener("pageshow", onPageState);
+    window.addEventListener("focus", onPageState);
     window.addEventListener("pagehide", onPageState);
     return () => {
       reschedule.current = null;
       window.clearTimeout(timeout);
       window.removeEventListener("storage", onStorage);
       document.removeEventListener("visibilitychange", onPageState);
-      window.removeEventListener("pageshow", refresh);
-      window.removeEventListener("focus", refresh);
+      window.removeEventListener("pageshow", onPageState);
+      window.removeEventListener("focus", onPageState);
       window.removeEventListener("pagehide", onPageState);
     };
   }, [deadline, runId, readClock, sync, receive, pageOnly]);

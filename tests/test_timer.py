@@ -1546,6 +1546,44 @@ class TimerTest(BrowserTest):
         }""")
         expect(self.page.locator("html")).to_have_attribute("data-theme", "dark")
 
+    def test_return_updates_the_clock_title_and_day_before_the_next_paint(self):
+        start = datetime(2026, 12, 31, 15, 59, 30, tzinfo=timezone.utc)
+        self.clock.set_system_time(start)
+        self.click("开始")
+        self.click("近 7 天")
+        self.watch_completion(self.page)
+
+        def wake(event, seconds):
+            self.page.evaluate("attend(false, false)")
+            self.clock.set_system_time(start + timedelta(seconds=seconds))
+            # Read during the same task. Waiting for a locator would hide a
+            # frame showing the new calendar alongside a stale countdown.
+            return self.page.evaluate("""event => {
+                Object.defineProperty(document, 'visibilityState', {value: 'visible', configurable: true});
+                document.hasFocus = () => true;
+                const target = event === 'visibilitychange' ? document : window;
+                target.dispatchEvent(new Event(event));
+                return [document.querySelector('table time').dateTime, document.title,
+                        document.querySelector('[role=timer]').textContent,
+                        document.querySelector('[role=status]').textContent,
+                        JSON.parse(localStorage.getItem('pomodoro:v1')).timer.rounds];
+            }""", event)
+
+        self.assertEqual(wake("visibilitychange", 33.789),
+                         ["2027-01-01", "00:27 专注中 · 番茄钟", "00:27", "专注中", 0])
+        self.assertEqual(wake("focus", 51),
+                         ["2027-01-01", "00:09 专注中 · 番茄钟", "00:09", "专注中", 0])
+        self.assertEqual(wake("pageshow", 61),
+                         ["2027-01-01", "专注已完成 · 番茄钟", "00:00", "专注已完成", 1])
+        self.page.wait_for_function("notices.length === 1", polling=20)
+        self.page.evaluate("attend(true, true)")
+        self.clock.fast_forward(5_000)
+        self.assertEqual(self.page.evaluate("notices.length"), 1)
+        self.check_today(1, 1)
+        self.page.reload()
+        self.check("00:00", 1)
+        self.check_today(1, 1)
+
     def test_delayed_tick_and_visibility_restore(self):
         self.click("开始")
         self.clock.fast_forward(45_000)  # Background throttling: just one timer callback.
