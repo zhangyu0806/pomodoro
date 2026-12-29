@@ -19,7 +19,7 @@ type Discarded = {
   lastStart?: string | null;
 };
 type TimerView = Session & { discarded?: Discarded };
-type PendingSave = { value: string; hasRecovery?: boolean };
+type PendingSave = { value: string; hasRecovery?: boolean; pausedRun?: string | null };
 
 function settle(saved: Session): Session {
   return { ...saved, timer: advance(saved.timer, Date.now()) };
@@ -54,7 +54,7 @@ function checkpointRun(): string | null | undefined {
   }
 }
 
-function expiredDiscard(lastStart: Discarded["lastStart"]) {
+function restartedSince(lastStart?: string | null) {
   if (lastStart === undefined) return false;
   const latest = checkpointRun();
   return !!latest && latest !== lastStart;
@@ -68,8 +68,9 @@ function progressKey(timer: Timer) {
   return JSON.stringify([timer.durationMs, timer.remainingMs, timer.daily, timer.history]);
 }
 
-function reconcileRound(previous: string | null, pending: string | null, latest: Session, now: number, runId?: string) {
-  if (!previous || !pending) return null;
+function reconcileRound(previous: string | null, edit: PendingSave | null, latest: Session, now: number, runId?: string) {
+  if (!previous || !edit) return null;
+  const pending = edit.value;
   const local: Session = JSON.parse(pending); // Only snapshots produced by savedSession.
   const prior = local.timer;
   const pause = isPaused(prior);
@@ -82,9 +83,11 @@ function reconcileRound(previous: string | null, pending: string | null, latest:
   const current = latest.timer;
   const edited = MODES.some(mode => local.durations[mode] !== base.durations[mode]);
   if (current.deadline === null) {
-    // After a completion, all three saves must agree on the exact result
-    // and its marker. A replayed break can otherwise look identical.
-    if (!edited || current.remainingMs !== 0 || !current.completedRun ||
+    // Require the same result in all three saves and evidence it is still
+    // the same round. Only a completion carries its own marker in storage.
+    const same = current.remainingMs === 0 ? current.completedRun
+      : isPaused(current) && edit.pausedRun && checkpointRun() === edit.pausedRun;
+    if (!edited || !same ||
         savedSession({ durations: base.durations, timer: current }) !== previous ||
         savedSession({ durations: local.durations, timer: current }) !== pending) return null;
     return mergeDurations(base, local, latest);
@@ -191,6 +194,10 @@ export function useTimer() {
   const nextMode: Mode = mode !== "focus" ? "focus"
     : focusRound % LONG_BREAK_INTERVAL === 0 ? "long" : "short";
 
+  const sharedChanged = useCallback((raw: string | null) =>
+    raw !== stored.current || restartedSince(discardedAt) || restartedSince(pending.current?.pausedRun),
+  [discardedAt]);
+
   // A suspended tab may wake before its storage events arrive.
   const sync = useCallback((clock = readClock()): Session | null => {
     // An explicit page-only import must never reconnect to the shared timer.
@@ -208,12 +215,12 @@ export function useTimer() {
       return null;
     }
     let received: Session | null = null;
-    if (raw !== stored.current || expiredDiscard(discardedAt)) {
+    const edit = pending.current;
+    if (sharedChanged(raw)) {
       // Compare the saved round before catching up. A settings edit can be
       // older than the deadline without any other tab having credited it.
       const latest = readSession(raw, readStorage(CHECKPOINT), clock.correct);
-      const edit = pending.current;
-      const merged = reconcileRound(stored.current, edit?.value ?? null, latest, clock.now, runId);
+      const merged = reconcileRound(stored.current, edit, latest, clock.now, runId);
       received = merged?.session ?? settle(latest);
       // Sync the browser's save, but keep a displaced local edit available
       // for manual export in this tab. Never resurrect cleared storage.
@@ -231,6 +238,7 @@ export function useTimer() {
       }
       stored.current = raw;
       pending.current = merged && {
+        pausedRun: edit?.pausedRun,
         value: savedSession(merged.session), hasRecovery: edit?.hasRecovery || !!merged.displaced,
       };
       setSession(received);
@@ -245,7 +253,7 @@ export function useTimer() {
     unsaved.current = null;
     setSaveStatus("saved");
     return received;
-  }, [readClock, pageOnly, runId, discardedAt]);
+  }, [readClock, pageOnly, runId, sharedChanged]);
 
   // Browser events can run just before a click. Publish the received
   // session and its handlers together: otherwise stored.current already
@@ -257,9 +265,14 @@ export function useTimer() {
   // A reload immediately after the UI changes must see the same saved state.
   useLayoutEffect(() => {
     if (pageOnly) return;
-    if (pending.current?.value !== snapshot) pending.current = { value: snapshot };
+    if (pending.current?.value !== snapshot) {
+      // A tab can edit a shared pause after reloading, when the timer has
+      // no run ID. Pin that edit locally until it can be saved.
+      const base = paused && stored.current && stored.current !== snapshot ? rawSession(stored.current)?.timer : null;
+      pending.current = { value: snapshot, pausedRun: base && isPaused(base) ? checkpointRun() : undefined };
+    }
     sync();
-  }, [snapshot, sync, pageOnly]);
+  }, [snapshot, sync, pageOnly, paused]);
 
   const checkFileSession = useCallback(() => {
     // A failed completion can already have been settled elsewhere. Check
@@ -270,8 +283,8 @@ export function useTimer() {
       if (!previous || (!paused && (!runId || rawSession(previous)?.timer?.runId !== runId))) return;
     }
     const raw = readStorage(KEY);
-    if (raw !== undefined && (raw !== stored.current || expiredDiscard(discardedAt))) return receive();
-  }, [receive, pageOnly, paused, runId, completedRun, discardedAt]);
+    if (raw !== undefined && sharedChanged(raw)) return receive();
+  }, [receive, pageOnly, paused, runId, completedRun, sharedChanged]);
 
   // A user action may arrive before the first timer callback after sleep.
   // Settle the original round before editing settings or exporting a copy.

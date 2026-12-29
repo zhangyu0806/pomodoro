@@ -3496,6 +3496,73 @@ class TimerTest(BrowserTest):
         expect(self.page.get_by_role("slider", name="短休时长")).to_have_value("6")
         expect(self.page.get_by_role("note")).to_have_count(0)
 
+    def unsaved_setting_while_paused(self):
+        self.prepare_delayed_events()
+        self.click("开始")
+        self.clock.fast_forward(12_789)
+        self.click("暂停")
+        self.page.reload()
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        self.page.evaluate("window.delayed = true")
+        self.block_timer_writes()
+        self.page.get_by_role("slider", name="短休时长").press("ArrowRight")
+        expect(self.page.get_by_role("note")).to_be_visible()
+        return other
+
+    def test_independent_durations_merge_on_a_shared_pause_after_reload(self):
+        other = self.unsaved_setting_while_paused()
+        saved = "JSON.parse(localStorage.getItem('pomodoro:v1'))"
+        before = other.evaluate(saved)
+        other.get_by_role("slider", name="长休时长").press("ArrowRight")
+        self.page.evaluate("window.delayed = false; restoreWrites()")
+        self.assertEqual(other.evaluate(saved), {**before, "durations": {"focus": 1, "short": 6, "long": 16}})
+        expect(self.page.get_by_role("note")).to_have_count(0)
+        self.page.locator("summary").click()
+        expect(self.page.get_by_role("button", name="导出未保存进度")).to_have_count(0)
+        self.page.reload()
+        self.check("00:48", 0)
+        self.click("继续")
+        self.clock.fast_forward(47_211)
+        self.check_today(1, 1)
+        self.click("开始短休")
+        self.check("06:00", 1)
+
+    def test_paused_duration_conflict_preserves_both_choices_and_other_edits(self):
+        other = self.unsaved_setting_while_paused()
+        self.page.get_by_role("slider", name="专注时长").press("ArrowRight")
+        other.get_by_role("slider", name="短休时长").press("End")
+        self.page.evaluate("window.delayed = false; restoreWrites()")
+        self.page.locator("summary").click()
+        local = self.exported_session("导出未保存进度")
+        shared = self.exported_session("导出备份")
+        self.assertEqual(local["durations"], {"focus": 2, "short": 6, "long": 15})
+        self.assertEqual(shared["durations"], {"focus": 2, "short": 60, "long": 15})
+        self.assertEqual(local["timer"], shared["timer"])
+        self.assertEqual(shared["timer"]["remainingMs"], 47_211)
+
+    def test_unsaved_setting_cannot_follow_a_new_pause_with_the_same_remainder(self):
+        other = self.unsaved_setting_while_paused()
+        saved = "localStorage.getItem('pomodoro:v1')"
+        before = other.evaluate(saved)
+        other.get_by_role("button", name="继续").click()
+        other.get_by_role("button", name="暂停").click()
+        self.assertEqual(other.evaluate(saved), before)
+        self.page.evaluate("window.delayed = false; restoreWrites()")
+        self.assertEqual(other.evaluate(saved), before)
+        self.page.locator("summary").click()
+        self.assertEqual(self.exported_session("导出未保存进度")["durations"]["short"], 6)
+
+    def test_paused_settings_stay_exportable_if_the_checkpoint_disappears(self):
+        other = self.unsaved_setting_while_paused()
+        other.evaluate("localStorage.removeItem('pomodoro:checkpoint')")
+        other.get_by_role("slider", name="长休时长").press("ArrowRight")
+        self.page.evaluate("window.delayed = false; restoreWrites()")
+        self.page.locator("summary").click()
+        self.assertEqual(self.exported_session("导出未保存进度")["durations"], {"focus": 1, "short": 6, "long": 15})
+        self.assertEqual(self.exported_session("导出备份")["durations"], {"focus": 1, "short": 5, "long": 16})
+        self.check("00:48", 0)
+
     def unsaved_setting_after_completion(self, after_break=False):
         self.prepare_delayed_events()
         self.click("开始")
