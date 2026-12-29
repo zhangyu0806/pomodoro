@@ -729,6 +729,47 @@ class OfflineTest(unittest.TestCase):
         self.site.prefix_size = prefix_size
         self.site.blocked_path = path
 
+    def test_truncated_cached_entry_offline_can_retry_without_losing_a_pause(self):
+        self.check_damaged_response("index.html", offline=True)
+
+    def test_same_length_script_corruption_is_repaired_while_online(self):
+        self.check_damaged_response(".js")
+
+    def test_empty_cached_stylesheet_is_repaired_while_online(self):
+        self.check_damaged_response(".css")
+
+    def check_damaged_response(self, suffix, offline=False):
+        self.start_second_round()
+        self.page.clock.fast_forward(1000)
+        self.page.get_by_role("button", name="暂停").click()
+        saved = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
+        self.page.evaluate("""async suffix => {
+            const name = (await caches.keys()).find(key => key.startsWith('pomodoro:' + location.href));
+            const cache = await caches.open(name);
+            const key = (await cache.keys()).find(item => item.url.endsWith(suffix));
+            const response = await cache.match(key);
+            let bytes = new Uint8Array(await response.arrayBuffer());
+            if (suffix === '.js') bytes[0] ^= 1;
+            else bytes = bytes.slice(0, suffix === '.css' ? 0 : 1024);
+            await cache.put(key, new Response(bytes, {
+                headers: { 'Content-Type': response.headers.get('Content-Type') }
+            }));
+        }""", suffix)
+        self.check_offline_status(False)
+        self.site.disconnected = offline
+        self.page.reload()
+        if offline:
+            expect(self.page.get_by_role("heading")).to_have_text("请联网重试")
+            self.site.disconnected = False
+            self.page.get_by_role("link", name="重新加载").click()
+        expect(self.page.get_by_role("timer")).to_have_text("24:59")
+        self.check_offline_status(True)
+        self.stop_site()
+        self.page.reload()
+        expect(self.page.get_by_role("status")).to_have_text("专注已暂停")
+        expect(self.page.get_by_text("今日专注 1 轮 · 25 分钟", exact=True)).to_be_visible()
+        self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+
     def test_evicted_entry_never_waits_for_a_second_index_request(self):
         self.start_second_round()
         self.page.clock.fast_forward(1000)

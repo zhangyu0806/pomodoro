@@ -56,12 +56,15 @@ function trackRepair(file, write) {
   });
 }
 
+async function matchesBuild(file, bytes) {
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return "sha256-" + btoa(String.fromCharCode(...new Uint8Array(digest))) === build.integrity[file];
+}
+
 async function saveEntry(key, response, bytes) {
   // The server may already host a different version. Verify the exact response
   // we displayed instead of requesting index.html a second time.
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  const integrity = "sha256-" + btoa(String.fromCharCode(...new Uint8Array(digest)));
-  if (integrity !== build.integrity["index.html"]) return;
+  if (!await matchesBuild("index.html", bytes)) return;
   const cache = await openForRepair();
   await cache.put(key, response);
   return cache;
@@ -121,7 +124,13 @@ async function preferCache(read, download) {
 async function readCache(key) {
   // Access itself may throw before the browser even returns a promise.
   try {
-    return await caches.match(key, { cacheName });
+    const response = await caches.match(key, { cacheName });
+    const file = assets.get(key);
+    // A damaged cache can still have the right headers. Serving the same
+    // broken entry on every retry would prevent even an online repair.
+    if (response && build.shell.includes(file) &&
+        !await matchesBuild(file, await response.clone().arrayBuffer())) return null;
+    return response;
   } catch {
     return null;
   }
