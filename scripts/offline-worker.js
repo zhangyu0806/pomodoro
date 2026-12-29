@@ -172,6 +172,18 @@ function recoveryPage(serverError = false) {
   });
 }
 
+// A 200 placeholder can have closing tags but no script or visible content.
+// Recognize only inert scaffolding. Leave scripts, redirects and unfamiliar
+// markup alone so the current worker doesn't gate a new version on its layout.
+function isEmptyShell(html) {
+  const markup = html.replace(/<!--[^]*?-->/g, "");
+  if (/<script\b|\bonload\s*=|<meta\b[^>]*\bhttp-equiv\b/i.test(markup)) return false;
+  return !markup
+    .replace(/<(head|title|noscript)\b[^>]*>[^]*?<\/\1\s*>/gi, "")
+    .replace(/<!doctype\s+html\s*>|<\/?(?:html|body|div|main|span)\b[^>]*>/gi, "")
+    .trim();
+}
+
 async function loadEntry(request) {
   // The page's loading hint cannot run before the server sends a document.
   const controller = new AbortController();
@@ -185,7 +197,7 @@ async function loadEntry(request) {
     // through EOF, including when a server reports a truncated length as OK.
     const bytes = await response.clone().arrayBuffer();
     const html = new TextDecoder().decode(bytes);
-    if (!/<\/(body|html)\s*>/i.test(html)) return { response: recoveryPage(true) };
+    if (!/<\/(body|html)\s*>/i.test(html) || isEmptyShell(html)) return { response: recoveryPage(true) };
     return { response, bytes };
   } catch {
     return { response: recoveryPage(controller.signal.aborted) };

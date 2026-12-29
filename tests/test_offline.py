@@ -885,6 +885,24 @@ class OfflineTest(unittest.TestCase):
     def test_whitespace_entry_offers_retry(self):
         self.check_home_retry(body=b" \n\t ")
 
+    def test_empty_document_with_a_title_offers_retry(self):
+        self.check_home_retry(body=b"<!DOCTYPE html><html><head><title>Loading</title></head><body> \n</body></html>")
+
+    def test_empty_app_container_without_a_script_offers_retry(self):
+        self.check_home_retry(body=(
+            b'<!doctype html><html><head><meta charset="utf-8"></head><body>'
+            b'<!-- <script src="app.js"></script> --><div id="root"></div>'
+            b'<noscript>Enable JavaScript</noscript></body></html>'))
+
+    def test_empty_body_can_still_start_a_new_version_from_the_head(self):
+        self.load()
+        self.evict_entry()
+        self.site.files["/pomodoro/index.html"] = (
+            b'<html><head><script>onload = () => document.body.textContent = "Updated"</script></head>'
+            b'<body></body></html>')
+        self.page.reload()
+        expect(self.page.locator("body")).to_have_text("Updated")
+
     def test_empty_not_found_entry_offers_retry(self):
         self.check_home_retry(status=404)
 
