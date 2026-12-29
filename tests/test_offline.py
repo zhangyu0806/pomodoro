@@ -583,32 +583,39 @@ class OfflineTest(unittest.TestCase):
         self.assertEqual(other.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
 
     def test_a_pending_script_cache_write_does_not_block_the_online_timer(self):
+        self.check_pending_asset(".js")
+
+    def test_offline_refresh_can_use_a_stylesheet_still_being_saved(self):
+        self.check_pending_asset(".css")
+
+    def check_pending_asset(self, suffix):
         worker = "/pomodoro/sw.js"
-        self.site.files[worker] = b"""
-            let releaseScript;
+        self.site.files[worker] = b"const suffix = " + json.dumps(suffix).encode() + b""";
+            let release;
             const write = Cache.prototype.put;
             Cache.prototype.put = async function(key, response) {
-                if (typeof key === 'string' && key.endsWith('.js')) {
-                    await new Promise(resolve => { releaseScript = resolve; });
+                if (typeof key === 'string' && key.endsWith(suffix)) {
+                    await new Promise(resolve => { release = resolve; });
                 }
                 return write.call(this, key, response);
             };
             self.addEventListener('message', event => {
-                if (event.data === 'writing') event.ports[0].postMessage(!!releaseScript);
+                if (event.data === 'writing') event.ports[0].postMessage(!!release);
             });
             self.addEventListener('fetch', event => {
-                if (event.request.mode === 'navigate' && releaseScript) setTimeout(releaseScript, 300);
+                if (event.request.mode === 'navigate' && release) setTimeout(release, 300);
             });
         """ + self.site.files[worker]
         self.start_second_round()
         self.page.clock.fast_forward(1_000)
         self.page.get_by_role("button", name="暂停").click()
         saved = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
-        script = self.page.locator("script[src]").evaluate("script => script.src")
+        asset = self.page.locator("script[src]" if suffix == ".js" else "link[rel=stylesheet]").evaluate(
+            "el => el.src || el.href")
         self.assertTrue(self.page.evaluate("""async url => {
             const name = (await caches.keys()).find(s => s.startsWith('pomodoro:' + location.href));
             return (await caches.open(name)).delete(url);
-        }""", script))
+        }""", asset))
         other = self.context.new_page()
         other.goto(self.base, wait_until="commit", timeout=5000)
         self.wait_for_async_check(self.page, """() => new Promise(resolve => {
@@ -618,15 +625,16 @@ class OfflineTest(unittest.TestCase):
         })""")
         expect(other.get_by_role("timer")).to_have_text("24:59", timeout=3000)
         expect(other.get_by_role("status")).to_have_text("专注已暂停")
-        self.assertFalse(self.page.evaluate("url => caches.match(url).then(r => !!r)", script))
+        self.assertFalse(self.page.evaluate("url => caches.match(url).then(r => !!r)", asset))
         # Go offline before the write completes. The second navigation can
-        # wait for the verified script without holding up the first one.
+        # use the verified asset without holding up the first one.
         self.stop_site()
         other.reload(timeout=5000)
         expect(other.get_by_role("timer")).to_have_text("24:59")
         expect(other.get_by_text("今日专注 1 轮 · 25 分钟", exact=True)).to_be_visible()
         self.assertEqual(other.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
-        self.assertTrue(other.evaluate("url => caches.match(url).then(r => !!r)", script))
+        self.assertTrue(other.evaluate("url => caches.match(url).then(r => !!r)", asset))
+        expect(other.locator("main")).to_have_css("display", "flex")
 
     def test_slow_stylesheet_allows_resume_and_applies_when_ready(self):
         self.load()
@@ -893,6 +901,28 @@ class OfflineTest(unittest.TestCase):
             b'<!doctype html><html><head><meta charset="utf-8"></head><body>'
             b'<!-- <script src="app.js"></script> --><div id="root"></div>'
             b'<noscript>Enable JavaScript</noscript></body></html>'))
+
+    def test_empty_shell_with_content_type_offers_retry(self):
+        self.check_home_retry(body=(
+            b'<html><head><meta http-equiv="Content-Type" content="text/html; charset=utf-8">'
+            b'</head><body><div id="root"></div></body></html>'))
+
+    def test_empty_shell_with_compatibility_mode_offers_retry(self):
+        self.check_home_retry(body=(
+            b"<html><head><meta content='IE=edge' HTTP-EQUIV = 'X-UA-Compatible'>"
+            b"</head><body><div id='root'></div></body></html>"))
+
+    def test_passive_declarations_do_not_hide_a_real_redirect(self):
+        self.load()
+        self.evict_entry()
+        self.site.files["/pomodoro/next.html"] = b"<html><body>Updated</body></html>"
+        self.site.files["/pomodoro/index.html"] = (
+            b'<html><head><meta http-equiv=Content-Type content="text/html; charset=utf-8">'
+            b'<meta content="0;url=./next.html" http-equiv="refresh">'
+            b'<meta http-equiv="X-UA-Compatible" content="IE=edge"></head><body></body></html>')
+        self.page.reload()
+        expect(self.page).to_have_url(self.base + "next.html")
+        expect(self.page.locator("body")).to_have_text("Updated")
 
     def test_empty_body_can_still_start_a_new_version_from_the_head(self):
         self.load()

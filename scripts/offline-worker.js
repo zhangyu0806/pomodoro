@@ -111,14 +111,18 @@ function boundedRead(read, limit = 1000) {
 
 // After one second try the network too. If it fails, a slow offline file
 // has one more second to arrive. Reuse the lookup already in progress.
-async function preferCache(read, download) {
+async function preferCache(lookup, download, pending) {
+  const read = lookup();
   const cached = await boundedRead(read);
   if (cached?.response) return cached;
   const network = download(cached);
-  if (cached !== null) return network;
+  // A navigation can miss a stylesheet that a previous page is still
+  // saving. Race that repair against the network without delaying either.
+  const fallback = cached === null ? read : pending?.then(lookup);
+  if (!fallback) return network;
 
   const ready = (result) => result?.response?.ok ? result : Promise.reject();
-  return Promise.any([network.then(ready), boundedRead(read).then(ready)]).catch(() => network);
+  return Promise.any([network.then(ready), boundedRead(fallback).then(ready)]).catch(() => network);
 }
 
 async function readCache(key) {
@@ -177,7 +181,13 @@ function recoveryPage(serverError = false) {
 // markup alone so the current worker doesn't gate a new version on its layout.
 function isEmptyShell(html) {
   const markup = html.replace(/<!--[^]*?-->/g, "");
-  if (/<script\b|\bonload\s*=|<meta\b[^>]*\bhttp-equiv\b/i.test(markup)) return false;
+  if (/<script\b|\bonload\s*=/i.test(markup)) return false;
+  // Encoding and compatibility hints can't start the page. Preserve refresh
+  // and unknown directives, even alongside a passive declaration.
+  const passive = /\shttp-equiv\s*=\s*(["']?)(?:content-type|x-ua-compatible)\1(?=[\s/>])/i;
+  for (const [tag] of markup.matchAll(/<meta\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi)) {
+    if (/\bhttp-equiv\b/i.test(tag.replace(passive, ""))) return false;
+  }
   return !markup
     .replace(/<(head|title|noscript)\b[^>]*>[^]*?<\/\1\s*>/gi, "")
     .replace(/<!doctype\s+html\s*>|<\/?(?:html|body|div|main|span)\b[^>]*>/gi, "")
@@ -258,13 +268,14 @@ self.addEventListener("fetch", (event) => {
     if (url.href === scope) url.pathname += "index.html";
     if (url.href === absolute("index.html")) {
       const previous = new Map(pendingShell);
-      respond(event, preferCache(readEntry(), (snapshot) => navigate(request, url.href, previous, snapshot)));
+      respond(event, preferCache(readEntry, (snapshot) => navigate(request, url.href, previous, snapshot)));
       return;
     }
   }
   const file = assets.get(url.href);
   if (!file) return;
-  const cached = readCache(url.href).then((response) =>
+  const pending = pendingShell.get(file);
+  const lookup = () => readCache(url.href).then((response) =>
     usableResponse(file, response) ? { response } : undefined);
-  respond(event, preferCache(cached, () => serve(request, url.href, file)));
+  respond(event, preferCache(lookup, () => serve(request, url.href, file), pending));
 });
