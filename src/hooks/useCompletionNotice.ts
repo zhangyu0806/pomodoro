@@ -105,16 +105,22 @@ function claimWhileVisible(
       const owner = readStorage(PENDING);
       if (owner === "" || (owner?.startsWith(prefix) && !contenders.has(owner))) return reclaim();
       if (!owner?.startsWith(prefix)) return;
-      // A known contender may still be inside its delivery callback. Only
-      // replace it if we can exclusively verify that its claim was abandoned.
+      // A discarded window may never release its ticket. Without a lock,
+      // repeat the shared election (including its settling delay) once.
+      const reelect = () => {
+        if (waiting.signal.aborted || !ready() || readStorage(ANNOUNCED) === id) return;
+        if (readStorage(PENDING) === owner) reclaim();
+      };
       try {
+        const locks = navigator.locks;
+        if (!locks) return reelect();
         // ifAvailable cannot be paired with a signal. Check cancellation
-        // inside the callback instead of queueing another lock request.
-        void navigator.locks?.request(ANNOUNCED, { ifAvailable: true }, lock => {
+        // inside the callback. A busy lock still protects a live owner.
+        void locks.request(ANNOUNCED, { ifAvailable: true }, lock => {
           if (lock && !waiting.signal.aborted && readStorage(PENDING) === owner) deliver();
-        }).catch(() => {});
+        }).catch(reelect);
       } catch {
-        // Keep the existing listeners if exclusive access is unavailable.
+        reelect();
       }
     }, 850);
   }
@@ -161,10 +167,11 @@ function claimWhileVisible(
   }
   let timeout = window.setTimeout(() => {
     if (!ready()) return finish(false);
-    // Separate file windows can temporarily see different storage snapshots.
-    // Serialize the final check where Web Locks are available.
+    // Serialize the nominee's final check across file windows with different
+    // storage snapshots. A standby should start watching for a handoff now,
+    // without first waiting in the nominee's lock queue.
     try {
-      if (nominated && navigator.locks) {
+      if (nominated && ownsSlot() && navigator.locks) {
         // A suspended window can hold the lock too. Bound this wait and
         // abort the queued request when the ticket holder takes over.
         timeout = window.setTimeout(fallback, 1000);

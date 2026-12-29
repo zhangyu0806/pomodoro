@@ -773,7 +773,16 @@ class TimerTest(BrowserTest):
     def test_known_nominee_closing_allows_an_exclusive_nonblocking_recheck(self):
         self.check_late_handoff(close=True, receive=True)
 
-    def check_late_handoff(self, close=False, receive=False):
+    def test_closed_nominee_without_web_locks_does_not_silence_the_remaining_window(self):
+        self.check_late_handoff(close=True, receive=True, locks="missing")
+
+    def test_denied_lock_does_not_leave_a_notice_in_a_closed_window(self):
+        self.check_late_handoff(close=True, receive=True, locks="denied")
+
+    def test_a_slow_queued_lock_does_not_delay_an_abandoned_notice(self):
+        self.check_late_handoff(close=True, receive=True, locks="slow")
+
+    def check_late_handoff(self, close=False, receive=False, locks="available"):
         self.hold_notice_database()
         self.hold_notice_database(retry=True)
         self.click("开始")
@@ -781,28 +790,31 @@ class TimerTest(BrowserTest):
         other.goto(BASE)
         for page in (self.page, other):
             self.watch_completion(page)
-            page.evaluate("""() => {
-                Object.defineProperty(navigator, 'locks', { value: {
+            page.evaluate("""locks => {
+                Object.defineProperty(navigator, 'locks', { value: locks === 'missing' ? undefined : {
                     request: async (name, options, acquired) => acquired()
                 } });
                 attend(false, false);
-            }""")
+            }""", locks)
         self.clock.fast_forward(60_000)
         for page in (self.page, other):
             expect(page.get_by_role("status")).to_have_text("专注已完成")
-        self.page.evaluate("""receive => {
+        self.page.evaluate("""([receive, locks]) => {
             const slot = 'pomodoro:announced:pending';
             addEventListener('storage', e => {
                 if (e.key !== slot) return;
                 if (receive) window.sawOwner = true;
                 else e.stopImmediatePropagation();
             }, true);
-            if (receive) {
+            if (receive && locks !== 'missing') {
                 navigator.locks.request = async (name, options, acquired) => {
                     if (options.ifAvailable) {
                         if (options.signal) throw new DOMException('Invalid options', 'NotSupportedError');
                         window.verifiedOwner = true;
+                    } else if (locks === 'slow') {
+                        await new Promise(resolve => setTimeout(resolve, 900));
                     }
+                    if (locks === 'denied') throw new DOMException('Denied', 'SecurityError');
                     return acquired({ name });
                 };
             }
@@ -813,7 +825,7 @@ class TimerTest(BrowserTest):
                 return get.call(this, key);
             };
             attend(true, true);
-        }""", receive)
+        }""", [receive, locks])
         self.clock.run_for(950)
         other.evaluate("attend(true, true)")
         if receive:
@@ -834,7 +846,9 @@ class TimerTest(BrowserTest):
             other.evaluate("attend(false, false)")
         self.clock.run_for(1_095)
         self.assertEqual(self.page.evaluate("notices"), ["专注已完成。可以开始短休。"])
-        if receive:
+        if locks == "missing":
+            self.assertTrue(self.page.evaluate("navigator.locks === undefined"))
+        elif receive:
             self.assertTrue(self.page.evaluate("window.verifiedOwner"))
         reads = self.page.evaluate("slotReads")
         self.clock.run_for(12_000)
