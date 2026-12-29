@@ -925,6 +925,59 @@ class BackupTest(BrowserTest):
         expect(self.page.get_by_text("已撤销恢复", exact=False)).to_be_in_viewport(ratio=1)
         self.check("25:00", 0)
 
+    def test_reconnecting_during_a_preview_keeps_the_focused_page_only_choice(self):
+        self.check_page_only_reconnect()
+
+    def test_repreview_keeps_a_page_only_choice_after_another_window_edited_the_save(self):
+        self.check_page_only_reconnect(conflict=True)
+
+    def check_page_only_reconnect(self, conflict=False):
+        self.open_backup()
+        raw = self.download()
+        self.click("恢复默认时长")
+        self.select(raw)
+        temporary = self.page.get_by_role("button", name="仅在本页恢复")
+        expect(self.page.get_by_role("button", name="确认恢复")).to_be_visible()
+        expect(temporary).to_have_count(0)
+        saved = self.page.evaluate("""() => {
+            const get = Storage.prototype.getItem;
+            window.reconnect = () => { Storage.prototype.getItem = get; };
+            Storage.prototype.getItem = function(key) {
+                if (key === 'pomodoro:v1') throw new DOMException("denied", "SecurityError");
+                return get.call(this, key);
+            };
+            dispatchEvent(new Event("focus"));
+            return get.call(localStorage, 'pomodoro:v1');
+        }""")
+        expect(temporary).to_be_visible()
+        if conflict:
+            other = self.page.context.new_page()
+            other.goto(BASE)
+            other.get_by_role("slider", name="短休时长").press("ArrowRight")
+            saved = other.evaluate("localStorage.getItem('pomodoro:v1')")
+            self.assertEqual(json.loads(saved)["durations"]["short"], 6)
+            self.page.bring_to_front()
+        temporary.focus()
+        self.page.keyboard.down("Space")
+        self.page.evaluate("reconnect(); dispatchEvent(new Event('focus'))")
+        expect(self.page.get_by_role("note")).to_have_count(0)
+        expect(temporary).to_be_focused()
+        self.page.keyboard.up("Space")
+        if conflict:
+            expect(self.page.get_by_text("进度已变更", exact=False)).to_be_visible()
+            self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+            self.page.get_by_role("button", name="重新预览").press("Enter")
+            temporary.press("Space")
+        expect(self.page.get_by_text("备份已恢复到本页", exact=False)).to_be_visible()
+        self.check("01:00", 0)
+        self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+        self.page.reload()
+        self.check("25:00", 0)
+        self.open_backup()
+        self.select(raw)
+        expect(self.page.get_by_role("button", name="确认恢复")).to_be_visible()
+        expect(temporary).to_have_count(0)
+
     def test_failed_restore_offers_page_only_without_replacing_another_save(self):
         self.open_backup()
         raw = self.download()

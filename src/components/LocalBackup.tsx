@@ -25,7 +25,7 @@ interface Props {
 type Transfer = { kind: "download" | "copy"; text: string; fromRecovery: boolean };
 // After a conflict retain the validated backup without a confirmation token.
 // Only an explicit new preview may bind it to the latest session.
-type Proposal = { backup: Backup; before: string; blocked?: boolean } | { retry: Backup };
+type Proposal = ({ backup: Backup; before: string } | { retry: Backup }) & { offerTemporary?: boolean };
 const textArea = "w-full min-w-0 p-2 type-mono bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[var(--radius-input)]";
 
 function changedDuration({ timer, durations }: Session) {
@@ -110,6 +110,14 @@ export function LocalBackup({
   // user needs the clipboard to save this browser's progress first.
   const [pasting, setPasting] = useState(false);
   const showPaste = pasting && transfer?.kind !== "copy";
+
+  // Reconnecting must not remove a focused page-only action mid-press.
+  // A conflict still requires a new preview of the same backup.
+  useLayoutEffect(() => {
+    if (preview && !preview.offerTemporary && saveStatus === "unavailable") {
+      setProposal({ ...preview, offerTemporary: true });
+    }
+  }, [preview, saveStatus]);
 
   // Opening from the warning must neither toggle a draft closed nor start a download.
   useImperativeHandle(ref, () => () => {
@@ -204,7 +212,7 @@ export function LocalBackup({
 
   function repreview() {
     if (!retry) return;
-    setProposal({ backup: retry, before: reviewSnapshot() });
+    setProposal({ backup: retry, before: reviewSnapshot(), offerTemporary: proposal?.offerTemporary });
     setMessage("");
     chooseButton.current?.focus();
   }
@@ -213,12 +221,12 @@ export function LocalBackup({
     if (!preview) return;
     const restored = applyBackup(preview.backup.session, preview.before, temporary);
     if (restored === "unavailable") {
-      setProposal({ ...preview, blocked: true });
+      setProposal({ ...preview, offerTemporary: true });
       setMessage("本机存储不可用，未恢复备份。可以重试或仅在本页恢复。");
       return;
     }
     if (!restored) {
-      setProposal({ retry: preview.backup });
+      setProposal({ retry: preview.backup, offerTemporary: preview.offerTemporary });
       setMessage("");
       return;
     }
@@ -251,7 +259,7 @@ export function LocalBackup({
   }, [incoming]);
 
   const pageOnly = saveStatus === "temporary";
-  const offerTemporary = saveStatus !== "saved" || preview?.blocked;
+  const offerTemporary = saveStatus !== "saved" || preview?.offerTemporary;
   const stats = incoming && previewHistory(week, totals, incoming.timer);
   const displaced = recovery?.session.timer;
   return (
