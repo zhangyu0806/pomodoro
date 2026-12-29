@@ -1069,6 +1069,73 @@ class TimerTest(BrowserTest):
         self.assertEqual(self.page.evaluate("notices"), ["专注已完成。可以开始短休。"])
         self.check_today(1, 1)
 
+    def complete_with_retry_receipt(self):
+        self.hold_notice_database()
+        self.watch_completion(self.page)
+        self.page.evaluate("attend(true, true)")
+        self.page.get_by_role("slider", name="短休时长").press("Home")
+        self.click("开始")
+        self.page.evaluate("""() => {
+            Storage.prototype.setItem = () => { throw new DOMException("full", "QuotaExceededError"); };
+        }""")
+        self.clock.fast_forward(60_000)
+        expect(self.page.get_by_role("status")).to_have_text("专注已完成")
+        self.clock.run_for(1_000)
+        self.page.wait_for_function("notices.length === 1", polling=20)
+        self.assertEqual(self.page.evaluate("notices"), ["专注已完成。可以开始短休。"])
+        self.assertIsNone(self.page.evaluate("localStorage.getItem('pomodoro:announced')"))
+
+    def test_another_window_can_recognize_a_notice_while_the_primary_is_blocked(self):
+        self.complete_with_retry_receipt()
+        other = self.page.context.new_page()
+        other.add_init_script("document.hasFocus = () => false")
+        other.goto(BASE)
+        expect(other.get_by_role("status")).to_have_text("专注已完成")
+        self.watch_completion(other)
+        other.evaluate("attend(true, true)")
+        other.wait_for_function("localStorage.getItem('pomodoro:announced') !== null", polling=20)
+        self.clock.run_for(3_000)
+        self.page.evaluate("releaseNotice()")
+        self.page.wait_for_function("window.released")
+        self.assertEqual(other.evaluate("notices"), [])
+        self.assertEqual(len(self.page.evaluate("notices")), 1)
+        self.check_today(1, 1)
+
+    def test_reload_recognizes_a_notice_saved_only_in_the_retry_database(self):
+        self.complete_with_retry_receipt()
+        self.page.evaluate("releaseNotice()")
+        self.page.wait_for_function("window.released")
+
+        # Storage works after the reload, but still contains the original deadline.
+        self.page.add_init_script("document.hasFocus = () => false")
+        self.page.reload()
+        expect(self.page.get_by_role("status")).to_have_text("专注已完成")
+        self.watch_completion(self.page)
+        self.page.evaluate("attend(true, true)")
+        self.page.wait_for_function("localStorage.getItem('pomodoro:announced') !== null", polling=20)
+        self.clock.run_for(3_000)
+        self.assertEqual(self.page.evaluate("notices"), [])
+        self.click("开始短休")
+        self.clock.fast_forward(60_000)
+        self.page.wait_for_function("notices.length === 1", polling=20)
+        self.assertEqual(self.page.evaluate("notices"), ["短休已结束。可以开始专注。"])
+        self.check_today(1, 1)
+
+    def test_blocked_retry_lookup_still_allows_a_prompt_primary_claim(self):
+        self.hold_notice_database(retry=True)
+        self.watch_completion(self.page)
+        self.page.evaluate("attend(true, true)")
+        self.click("开始")
+        self.clock.fast_forward(60_000)
+        expect(self.page.get_by_role("status")).to_have_text("专注已完成")
+        self.clock.run_for(250)
+        self.page.wait_for_function("notices.length === 1", polling=20)
+        self.page.evaluate("releaseNoticeRetry()")
+        self.page.wait_for_function("window.releasedRetry")
+        self.clock.run_for(3_000)
+        self.assertEqual(self.page.evaluate("notices"), ["专注已完成。可以开始短休。"])
+        self.check_today(1, 1)
+
     def test_notice_does_not_repeat_after_storage_recovers(self):
         self.watch_completion(self.page)
         self.page.evaluate("attend(true, true)")

@@ -4,6 +4,7 @@ import { readStorage, writeStorage, type SaveStatus } from "../storage";
 
 const ANNOUNCED = "pomodoro:announced";
 const PENDING = `${ANNOUNCED}:pending`;
+const RETRY = `${ANNOUNCED}:retry`;
 // An effect may restart for the same completion after the browser save changes.
 // Never hand the notice to an obsolete ticket from this very document.
 const WINDOW_ID = Math.random().toString(36);
@@ -17,7 +18,7 @@ function remember(id: string) {
 
 // Two foreground windows may both read the old localStorage value. Use a
 // transaction to serialize their claims, retaining only the last run ID.
-function claim(name: string, id: string, take: (alreadyTaken: boolean) => boolean) {
+function claim(name: string, id: string, take: (alreadyTaken: boolean, empty?: boolean) => boolean) {
   const fallback = () => take(false);
   try {
     const request = indexedDB.open(name, 1);
@@ -31,7 +32,7 @@ function claim(name: string, id: string, take: (alreadyTaken: boolean) => boolea
         const last = store.get("last");
         tx.onabort = fallback;
         last.onsuccess = () => {
-          if (take(last.result === id)) store.put(id, "last");
+          if (take(last.result === id, last.result === undefined)) store.put(id, "last");
         };
       } catch {
         fallback();
@@ -59,6 +60,8 @@ function claimWhileVisible(
   let nominated = false;
   let standby = false;
   let retried = false;
+  let lookup: number | undefined;
+  let delivered = false;
   const ownsSlot = () => readStorage(PENDING) === ticket;
   // Refocusing must update the nomination even while the open is pending.
   function reclaim() {
@@ -133,12 +136,16 @@ function claimWhileVisible(
   function cancel() {
     waiting.abort();
     window.clearTimeout(timeout);
+    window.clearTimeout(lookup);
     signal.removeEventListener("abort", cancel);
   }
-  function finish(alreadyTaken: boolean) {
-    if (waiting.signal.aborted) return false;
+  function finish(alreadyTaken: boolean, empty = false) {
+    // A fallback can win while the other transaction is still opening.
+    // Fill an empty record without replaying or overwriting a newer round.
+    if (waiting.signal.aborted) return delivered && empty;
     cancel();
-    return take(alreadyTaken);
+    delivered = take(alreadyTaken);
+    return delivered;
   }
 
   function deliver() {
@@ -153,7 +160,7 @@ function claimWhileVisible(
     if (!nominated) {
       // Without a shared ticket use a second transaction for coordination.
       timeout = window.setTimeout(() => finish(false), 600);
-      claim(`${ANNOUNCED}:retry`, id, finish);
+      claim(RETRY, id, finish);
       return;
     }
     // A queued upgrade may never dispatch a blocked event. Only the
@@ -185,7 +192,23 @@ function claimWhileVisible(
   }, 1000);
   signal.addEventListener("abort", cancel);
   reclaim();
-  claim(ANNOUNCED, id, finish);
+  // A full store and a blocked primary database can leave the retry
+  // database as the only receipt after a reload. Check it before claiming,
+  // but don't let a queued upgrade there stall the primary transaction.
+  function startClaim() {
+    if (lookup === undefined || waiting.signal.aborted) return;
+    window.clearTimeout(lookup);
+    lookup = undefined;
+    claim(ANNOUNCED, id, finish);
+  }
+  if (!waiting.signal.aborted) {
+    lookup = window.setTimeout(startClaim, 120);
+    claim(RETRY, id, alreadyTaken => {
+      if (alreadyTaken) return finish(true);
+      startClaim();
+      return false;
+    });
+  }
 
   return reclaim;
 }
