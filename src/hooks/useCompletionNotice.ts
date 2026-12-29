@@ -243,7 +243,8 @@ export function useCompletionNotice(id: string | undefined, status: SaveStatus, 
     const controller = new AbortController();
     const { signal } = controller;
     let reclaim: (() => void) | undefined;
-    const ready = () => !signal.aborted && document.visibilityState === "visible" && document.hasFocus() && current();
+    const foreground = () => document.visibilityState === "visible" && document.hasFocus();
+    const ready = () => !signal.aborted && foreground() && current();
     const take = (alreadyTaken: boolean) => {
       reclaim = undefined;
       if (!ready()) return false;
@@ -266,7 +267,18 @@ export function useCompletionNotice(id: string | undefined, status: SaveStatus, 
     window.addEventListener("focus", check, { signal });
     window.addEventListener("pageshow", check, { signal });
     document.addEventListener("visibilitychange", check, { signal });
-    check();
+    if (shared && !foreground()) {
+      // A full store may leave only a database receipt. Read it while
+      // this window waits for focus, before an upgrade can block both
+      // databases. Never claim an unannounced round in the background.
+      claim(RETRY, id, (alreadyTaken) => {
+        if (alreadyTaken && !signal.aborted && current()) {
+          controller.abort();
+          remember(id);
+        }
+        return false;
+      });
+    } else check();
     return () => controller.abort();
   }, [id, status, isCurrent, announced]);
 

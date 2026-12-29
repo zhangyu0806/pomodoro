@@ -1121,6 +1121,31 @@ class TimerTest(BrowserTest):
         self.assertEqual(self.page.evaluate("notices"), ["短休已结束。可以开始专注。"])
         self.check_today(1, 1)
 
+    def test_background_window_can_recognize_a_receipt_before_both_databases_stall(self):
+        self.complete_with_retry_receipt()
+        self.page.evaluate("attend(false, false)")
+        other = self.page.context.new_page()
+        other.add_init_script("document.hasFocus = () => false")
+        other.goto(BASE)
+        expect(other.get_by_role("status")).to_have_text("专注已完成")
+        self.watch_completion(other)
+
+        # The only receipt is readable when this window opens. By the
+        # time it gains focus, both databases are waiting for upgrades.
+        self.hold_notice_database(retry=True)
+        other.evaluate("attend(true, true)")
+        self.clock.run_for(3_000)
+        self.assertEqual(other.evaluate("notices"), [])
+        self.page.evaluate("releaseNoticeRetry(); releaseNotice()")
+        self.page.wait_for_function("window.released && window.releasedRetry")
+        self.assertEqual(other.evaluate("notices"), [])
+        self.assertEqual(len(self.page.evaluate("notices")), 1)
+        self.check_today(1, 1)
+        other.get_by_role("button", name="开始短休").click()
+        self.clock.fast_forward(60_000)
+        other.wait_for_function("notices.length === 1", polling=20)
+        self.assertEqual(other.evaluate("notices"), ["短休已结束。可以开始专注。"])
+
     def test_full_store_does_not_replay_when_the_primary_database_later_stalls(self):
         self.check_primary_receipt(reload=False)
 
@@ -3438,6 +3463,66 @@ class TimerTest(BrowserTest):
         }""")
         expect(self.page.get_by_role("slider", name="短休时长")).to_have_value("6")
         expect(self.page.get_by_role("note")).to_have_count(0)
+
+    def unsaved_setting_after_completion(self, after_break=False):
+        self.prepare_delayed_events()
+        self.click("开始")
+        self.clock.fast_forward(60_000)
+        if after_break:
+            self.click("开始短休")
+            self.clock.fast_forward(300_000)
+        self.check("00:00", 1)
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        self.page.evaluate("window.delayed = true")
+        self.block_timer_writes()
+        self.page.get_by_role("slider", name="短休时长").press("ArrowRight")
+        expect(self.page.get_by_role("note")).to_be_visible()
+        return other
+
+    def test_independent_next_durations_merge_after_the_same_completion(self):
+        other = self.unsaved_setting_after_completion()
+        saved = "JSON.parse(localStorage.getItem('pomodoro:v1'))"
+        before = other.evaluate(saved)
+        other.get_by_role("slider", name="长休时长").press("ArrowRight")
+        self.page.evaluate("window.delayed = false; restoreWrites()")
+        self.assertEqual(other.evaluate(saved), {**before, "durations": {"focus": 1, "short": 6, "long": 16}})
+        expect(self.page.get_by_role("note")).to_have_count(0)
+        self.page.locator("summary").click()
+        expect(self.page.get_by_role("button", name="导出未保存进度")).to_have_count(0)
+        self.page.reload()
+        self.check_today(1, 1)
+        self.click("开始短休")
+        self.check("06:00", 1)
+
+    def test_completed_setting_conflict_keeps_both_exports_and_the_independent_edit(self):
+        other = self.unsaved_setting_after_completion(after_break=True)
+        self.page.get_by_role("slider", name="专注时长").press("ArrowRight")
+        other.get_by_role("slider", name="短休时长").press("End")
+        self.page.evaluate("window.delayed = false; restoreWrites()")
+        self.page.locator("summary").click()
+        local = self.exported_session("导出未保存进度")
+        shared = self.exported_session("导出备份")
+        self.assertEqual(local["durations"], {"focus": 2, "short": 6, "long": 15})
+        self.assertEqual(shared["durations"], {"focus": 2, "short": 60, "long": 15})
+        self.assertEqual(local["timer"], shared["timer"])
+        self.assertEqual(local["timer"]["remainingMs"], 0)
+        self.check_today(1, 1)
+
+    def test_pending_setting_cannot_follow_a_repeated_break_with_the_same_totals(self):
+        other = self.unsaved_setting_after_completion(after_break=True)
+        saved = "JSON.parse(localStorage.getItem('pomodoro:v1'))"
+        first = other.evaluate(saved)
+        other.get_by_role("button", name="重来").click()
+        self.clock.fast_forward(300_000)
+        expect(other.get_by_role("status")).to_have_text("短休已结束")
+        second = other.evaluate(saved)
+        self.assertEqual(first["timer"], second["timer"])
+        self.assertNotEqual(first["completedRun"], second["completedRun"])
+        self.page.evaluate("window.delayed = false; restoreWrites()")
+        self.assertEqual(self.page.evaluate(saved), second)
+        self.page.locator("summary").click()
+        self.assertEqual(self.exported_session("导出未保存进度")["durations"]["short"], 6)
 
     def test_running_setting_edits_merge_after_clock_correction_without_changing_progress(self):
         other, original = self.delay_unsaved_edit()

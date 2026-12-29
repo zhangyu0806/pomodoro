@@ -46,7 +46,7 @@ function progressKey(timer: Timer) {
 }
 
 function reconcileRound(previous: string | null, pending: string | null, latest: Session, now: number, runId?: string) {
-  if (!previous || !pending || latest.timer.deadline === null) return null;
+  if (!previous || !pending) return null;
   const local: Session = JSON.parse(pending); // Only snapshots produced by savedSession.
   const prior = local.timer;
   const pause = isPaused(prior);
@@ -54,16 +54,24 @@ function reconcileRound(previous: string | null, pending: string | null, latest:
   // Compare with the actual save, before today's clock or checkpoint can
   // reinterpret its deadline. Only a proven correction may change that time.
   const base = rawSession(previous);
-  if (!base) return null;
+  if (!base?.timer || !MODES.every((mode) => validMinutes(base.durations?.[mode]))) return null;
   const before = base.timer;
-  if (!before?.deadline || before.runId !== runId ||
-      !MODES.every((mode) => validMinutes(base.durations?.[mode]))) return null;
-  // Auto-merge next-round settings only for a known, still shared run.
+  const current = latest.timer;
+  const edited = MODES.some(mode => local.durations[mode] !== base.durations[mode]);
+  if (current.deadline === null) {
+    // After a completion, all three saves must agree on the exact result
+    // and its marker. A replayed break can otherwise look identical.
+    if (!edited || current.remainingMs !== 0 || !current.completedRun ||
+        savedSession({ durations: base.durations, timer: current }) !== previous ||
+        savedSession({ durations: local.durations, timer: current }) !== pending) return null;
+    return mergeDurations(base, local, latest);
+  }
+  if (!before.deadline || before.runId !== runId) return null;
   // A new start may have exactly the same mode, duration and deadline.
-  if (!pause && (!runId || prior.runId !== runId || originalDeadline(prior) !== originalDeadline(before) ||
-      !MODES.some(mode => local.durations[mode] !== base.durations[mode]))) return null;
-  const corrected = latest.timer.recoveredFrom === originalDeadline(before) && latest.timer.deadline < before.deadline;
-  const comparable = { ...latest.timer, observedAt: before.observedAt };
+  if (!pause && (!edited || !runId || prior.runId !== runId ||
+      originalDeadline(prior) !== originalDeadline(before))) return null;
+  const corrected = current.recoveredFrom === originalDeadline(before) && current.deadline < before.deadline;
+  const comparable = { ...current, observedAt: before.observedAt };
   if (corrected) {
     comparable.deadline = before.deadline;
     comparable.recoveredFrom = before.recoveredFrom;
@@ -71,13 +79,17 @@ function reconcileRound(previous: string | null, pending: string | null, latest:
   if (savedSession({ durations: base.durations, timer: comparable }) !== previous) return null;
   // Import and undo can construct the same timer in different property orders.
   // A local edit may change the remainder, never the mode, length or totals.
-  const current = latest.timer;
   if (prior.mode !== current.mode || prior.durationMs !== current.durationMs || prior.rounds !== current.rounds ||
       JSON.stringify(prior.daily) !== JSON.stringify(current.daily) ||
       JSON.stringify(prior.history) !== JSON.stringify(current.history)) return null;
   const timer = pause ? {
     ...current, remainingMs: prior.remainingMs, deadline: null, observedAt: undefined, recoveredFrom: undefined, paused: true,
   } : advance(current, now);
+  return mergeDurations(base, local, { ...latest, timer });
+}
+
+function mergeDurations(base: Session, local: Session, latest: Session) {
+  const { timer } = latest;
   const durations = { ...latest.durations };
   let conflict = false;
   for (const mode of MODES) {
