@@ -1763,10 +1763,9 @@ class TimerTest(BrowserTest):
             expect(self.page.get_by_role("button", name="开始", exact=True)).to_be_focused()
             self.check("01:00", 0)
 
-    def test_small_mode_and_action_labels_have_contrast_without_a_preference(self):
-        self.page.emulate_media(contrast="no-preference", forced_colors="none", reduced_motion="reduce")
-        self.page.mouse.move(0, 0)
-        contrast = """el => {
+    @staticmethod
+    def label_contrast(button):
+        return button.evaluate("""el => {
             const ctx = document.createElement('canvas').getContext('2d');
             const css = getComputedStyle(el);
             const luminance = color => {
@@ -1787,12 +1786,37 @@ class TimerTest(BrowserTest):
             const bg = layers.map(luminance).pop();
             const fg = luminance(css.color);
             return (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05);
-        }"""
+        }""")
+
+    def test_small_mode_and_action_labels_have_contrast_without_a_preference(self):
+        self.page.emulate_media(contrast="no-preference", forced_colors="none", reduced_motion="reduce")
+        self.page.mouse.move(0, 0)
         for label in ("专注", "开始", "重置"):
             button = self.page.get_by_role("button", name=label, exact=True)
             if label == "重置":
                 button.hover()
-            self.assertGreaterEqual(button.evaluate(contrast), 4.5, label)
+            self.assertGreaterEqual(self.label_contrast(button), 4.5, label)
+
+    def test_switching_modes_keeps_both_labels_readable_from_the_first_frame(self):
+        self.page.mouse.move(0, 0)
+        for motion, selected in (("no-preference", "短休"), ("reduce", "专注")):
+            self.page.emulate_media(contrast="no-preference", forced_colors="none", reduced_motion=motion)
+            target = self.page.get_by_role("button", name=selected, exact=True)
+            # Sample the start of any transition before the browser advances it.
+            target.evaluate("""async button => {
+                button.click();
+                await Promise.resolve();
+                for (const mode of button.parentElement.children) {
+                    for (const animation of mode.getAnimations()) {
+                        animation.pause();
+                        animation.currentTime = 0;
+                    }
+                }
+            }""")
+            expect(target).to_have_attribute("aria-pressed", "true")
+            for label in ("专注", "短休"):
+                button = self.page.get_by_role("button", name=label, exact=True)
+                self.assertGreaterEqual(self.label_contrast(button), 4.5, (motion, label))
 
     def test_high_contrast_change_keeps_large_completion_controls_on_one_line(self):
         self.page.set_viewport_size({"width": 320, "height": 568})

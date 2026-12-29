@@ -166,7 +166,7 @@ export default function App() {
               onClick={() => { if (mode !== m) switchMode(m); }}
               aria-pressed={mode === m}
               className={
-                "px-5 py-2 narrow:px-2 narrow:py-1 type-body-sm [transition:background-color_var(--duration-quick)_var(--ease-signature)] " +
+                "px-5 py-2 narrow:px-2 narrow:py-1 type-body-sm transition-none " +
                 (mode === m
                   ? "bg-[var(--color-accent)] text-[var(--color-accent-fg)]"
                   : "bg-transparent text-[var(--color-text-muted)] hover:text-[var(--color-text)]")
