@@ -71,7 +71,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         self.send_response(200)
-        self.send_header("Content-Type", TYPES[Path(path).suffix])
+        types = getattr(self.server, "content_types", {})
+        self.send_header("Content-Type", types.get(path, TYPES[Path(path).suffix]))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -456,6 +457,42 @@ class OfflineTest(unittest.TestCase):
         self.page.reload()
         expect(self.page.get_by_role("timer")).to_have_text("01:00")
         self.check_offline_status(True)
+
+    def test_a_plain_text_script_cannot_trap_the_timer_in_a_retry_loop(self):
+        self.check_mislabeled_response("script")
+
+    def test_a_plain_text_home_offers_retry_instead_of_showing_source(self):
+        self.check_mislabeled_response("home")
+
+    def check_mislabeled_response(self, resource):
+        self.start_second_round()
+        self.page.clock.fast_forward(1_000)
+        self.page.get_by_role("button", name="暂停").click()
+        saved = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
+        if resource == "home":
+            self.evict_entry()
+            path = "/pomodoro/index.html"
+            restored_type = "text/html; charset=utf-8"
+        else:
+            path = self.remove_cached_script()
+            restored_type = "Application/JavaScript; charset=utf-8"
+        # The bytes still pass the build's integrity check.
+        self.site.content_types = {path: "text/plain; charset=utf-8"}
+        other = self.context.new_page()
+        other.goto(self.base, timeout=5000)
+        retry = other.get_by_role("link", name="重新加载")
+        expect(retry).to_be_visible()
+        self.check_offline_status(False)
+        self.assertFalse(self.page.evaluate("url => caches.match(url).then(r => !!r)", path))
+        self.site.content_types[path] = restored_type
+        retry.click()
+        expect(other.get_by_role("timer")).to_have_text("24:59")
+        self.check_offline_status(True)
+        self.stop_site()
+        other.reload(timeout=5000)
+        expect(other.get_by_role("status")).to_have_text("专注已暂停")
+        expect(other.get_by_text("今日专注 1 轮 · 25 分钟", exact=True)).to_be_visible()
+        self.assertEqual(other.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
 
     def test_a_pending_script_cache_write_does_not_block_the_online_timer(self):
         worker = "/pomodoro/sw.js"
@@ -898,6 +935,12 @@ class OfflineTest(unittest.TestCase):
         self.stop_site()
         self.page.reload()
         expect(self.page.get_by_role("timer")).to_have_text("25:00")
+
+    def test_wrong_stylesheet_type_cannot_replace_a_working_offline_build(self):
+        self.load()
+        style = next(path for path in self.site.files if path.endswith(".css"))
+        self.site.content_types = {style: "text/plain"}
+        self.check_rejected_upgrade()
 
     def test_incomplete_upgrade_keeps_previous_offline_build(self):
         self.load()

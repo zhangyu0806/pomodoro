@@ -17,9 +17,26 @@ async function cacheOptional(cache) {
   }
 }
 
+// A script served as plain text passes the byte integrity check but
+// browsers refuse to execute it as a module.
+function usableResponse(file, response) {
+  if (!response?.ok) return false;
+  const type = response.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase();
+  if (file === "index.html") return type === "text/html";
+  if (file.endsWith(".css")) return type === "text/css";
+  if (!file.endsWith(".js")) return true;
+  return /^(application|text)\/(x-)?(javascript|ecmascript)$/.test(type) ||
+    /^text\/(javascript1\.[0-5]|jscript|livescript)$/.test(type);
+}
+
 async function install() {
   const cache = await caches.open(cacheName);
   await cache.addAll(build.shell.map((file) => reload(file)));
+  if ((await inspectShell(cache)).missing.length) {
+    // The cache name is specific to this build. Keep the active version.
+    await caches.delete(cacheName);
+    throw new TypeError("Unusable offline files");
+  }
   await cacheOptional(cache);
 }
 
@@ -63,15 +80,20 @@ async function activate() {
 // Let existing tabs finish using their own version before clearing its assets.
 self.addEventListener("activate", (event) => event.waitUntil(activate()));
 
-async function missingShell() {
-  const cache = await caches.open(cacheName);
-  const urls = new Set((await cache.keys()).map((request) => request.url));
-  return build.shell.filter((file) => !urls.has(absolute(file)));
+async function inspectShell(cache) {
+  const store = cache ?? await caches.open(cacheName);
+  const files = await Promise.all(build.shell.map((file) => store.match(absolute(file))));
+  return {
+    missing: build.shell.filter((file, index) => !usableResponse(file, files[index])),
+    entry: files[build.shell.indexOf("index.html")],
+  };
 }
 
 self.addEventListener("message", (event) => {
   if (event.data !== "pomodoro:check-offline" || !event.ports[0]) return;
-  event.waitUntil(Promise.all(pendingShell.values()).then(missingShell).then((files) => !files.length, () => false)
+  event.waitUntil(Promise.all(pendingShell.values())
+    .then(() => inspectShell())
+    .then(({ missing }) => !missing.length, () => false)
     .then((ready) => event.ports[0].postMessage(ready)));
 });
 
@@ -100,7 +122,7 @@ async function loadEntry(request) {
   try {
     const response = await fetch(request, { signal: controller.signal });
     if (response.type === "opaqueredirect") return { response };
-    if (response.status !== 200) return { response: recoveryPage(true) };
+    if (response.status !== 200 || !usableResponse("index.html", response)) return { response: recoveryPage(true) };
     // Once a partial head is handed to the browser there may be no body to
     // display a retry link. Keep the small entry under the same time limit
     // through EOF, including when a server reports a truncated length as OK.
@@ -115,17 +137,16 @@ async function loadEntry(request) {
   }
 }
 
-function cachedEntry(key, missing) {
+function cachedEntry(shell) {
   // A missing stylesheet still allows access to the timer and local backups.
-  if (missing?.every((file) => file.endsWith(".css"))) {
-    return caches.match(key, { cacheName }).catch(() => undefined);
-  }
+  if (shell?.missing.every((file) => file.endsWith(".css"))) return shell.entry;
 }
 
 async function navigate(request, key) {
   const previous = new Map(pendingShell);
-  const missing = await missingShell().catch(() => null);
-  const cached = await cachedEntry(key, missing);
+  const shell = await inspectShell().catch(() => null);
+  const missing = shell?.missing;
+  const cached = cachedEntry(shell);
   if (cached) return { response: cached };
   // The network may already serve a newer release than this worker.
   const { response, bytes } = await loadEntry(request);
@@ -141,8 +162,8 @@ async function navigate(request, key) {
   if (response.status === 503 && required?.length && required.every((file) => previous.has(file))) {
     let timeout;
     const recovered = await Promise.race([
-      Promise.all(required.map((file) => previous.get(file))).then(missingShell)
-        .then((files) => cachedEntry(key, files)).catch(() => undefined),
+      Promise.all(required.map((file) => previous.get(file))).then(() => inspectShell())
+        .then(cachedEntry).catch(() => undefined),
       new Promise((resolve) => { timeout = setTimeout(resolve, 2500); }),
     ]);
     clearTimeout(timeout);
@@ -153,13 +174,13 @@ async function navigate(request, key) {
 
 async function serve(request, key) {
   const cached = await caches.match(key, { cacheName }).catch(() => undefined);
-  if (cached) return { response: cached };
   const file = assets.get(key);
+  if (file && usableResponse(file, cached)) return { response: cached };
   if (!file || request.mode === "navigate") return { response: await fetch(request) };
   // The integrity-checked script can start the timer while its copy is
   // still being written. Clone before the browser consumes the response.
   const response = await fetch(reload(file));
-  if (!response.ok) return { response };
+  if (!usableResponse(file, response)) return { response };
   const copy = response.clone();
   const write = caches.open(cacheName).then((cache) => cache.put(key, copy)).catch(() => {});
   return { response, repair: trackRepair(file, write) };
