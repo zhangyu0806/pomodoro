@@ -95,14 +95,19 @@ export default function App() {
   // button, but never turn a held Pause into Start break or Undo into Reset.
   const press = useRef<{
     target: HTMLButtonElement; pointer: boolean; stale?: boolean; start?: Mode; minutes?: number;
+    settings?: typeof durations;
   } | null>(null);
   useLayoutEffect(() => {
     if (press.current) press.current.stale = true;
   }, [mode, action, rounds, deadline, runId, savedProgress]);
-  function control(start?: Mode): HTMLAttributes<HTMLButtonElement> {
+  function control(start?: Mode | "defaults"): HTMLAttributes<HTMLButtonElement> {
     // A different window can change the proposed duration without
     // changing the label. Pause and Resume do not use that setting.
     const remember = (target: HTMLButtonElement, pointer: boolean) => {
+      if (start === "defaults") {
+        press.current = { target, pointer, settings: durations };
+        return;
+      }
       const minutes = start && (finished ? reviewMinutes(start) : durations[start]);
       press.current = { target, pointer, start, minutes };
     };
@@ -123,7 +128,13 @@ export default function App() {
         const held = press.current;
         press.current = null;
         if (held?.target !== event.currentTarget || held.pointer !== (event.detail > 0)) return;
-        if (held.stale || (start && held.minutes !== durations[start])) event.stopPropagation();
+        // Defaults replace all three settings, independently of timer changes.
+        const original = held.settings;
+        if (original) {
+          if (MODES.some(m => original[m] !== durations[m])) event.stopPropagation();
+        } else if (held.stale || (held.start && held.minutes !== durations[held.start])) {
+          event.stopPropagation();
+        }
       },
     };
   }
@@ -284,6 +295,7 @@ export default function App() {
           {/* Committing a duration must not move the backup controls during a click. */}
           {hasCustomDurations && (
             <button
+              {...control("defaults")}
               ref={defaultsButton}
               type="button"
               aria-label="恢复默认时长"
@@ -317,9 +329,10 @@ export default function App() {
               />
               <MinuteInput label={MODE_NAMES[m]} minutes={durations[m]} describedBy={durationHint(m)}
                 onCommit={(minutes) => {
-                  // Tapping Start from the minute field commits this local edit on blur.
+                  // A tap on Start or Defaults commits this local edit on blur.
                   const held = press.current;
                   if (held?.pointer && held.start === m) held.minutes = minutes;
+                  if (held?.pointer && held.settings) held.settings = { ...held.settings, [m]: minutes };
                   setDuration(m, minutes);
                 }} />
             </div>

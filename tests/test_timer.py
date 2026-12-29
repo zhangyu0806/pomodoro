@@ -1595,6 +1595,58 @@ class TimerTest(BrowserTest):
         for control in (slider, field):
             expect(control).to_have_accessible_description("")
 
+    def test_held_space_on_defaults_keeps_edits_received_during_the_press(self):
+        self.check_held_defaults(pointer=False)
+
+    def test_held_pointer_on_defaults_keeps_edits_received_during_the_press(self):
+        self.check_held_defaults(pointer=True)
+
+    def check_held_defaults(self, pointer):
+        self.click("开始")
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        self.clock.fast_forward(15_000)
+        defaults = self.page.get_by_role("button", name="恢复默认时长")
+        defaults.focus()
+        if pointer:
+            defaults.hover()
+            self.page.mouse.down()
+        else:
+            self.page.keyboard.down("Space")
+        other.get_by_role("slider", name="短休时长").press("ArrowRight")
+        short = self.page.get_by_role("slider", name="短休时长")
+        expect(short).to_have_value("6")
+        if pointer:
+            self.page.mouse.up()
+        else:
+            self.page.keyboard.up("Space")
+        expect(short).to_have_value("6")
+        expect(other.get_by_role("slider", name="专注时长")).to_have_value("1")
+        defaults.press("Enter")
+        expect(short).to_have_value("5")
+        expect(other.get_by_role("slider", name="专注时长")).to_have_value("25")
+        self.check("00:45", 0)
+
+    def test_held_defaults_still_apply_after_a_pause_without_a_settings_change(self):
+        self.click("开始")
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        self.clock.fast_forward(15_000)
+        self.page.get_by_role("button", name="恢复默认时长").hover()
+        self.page.mouse.down()
+        other.get_by_role("button", name="暂停").click()
+        expect(self.page.get_by_role("status")).to_have_text("专注已暂停")
+        self.page.mouse.up()
+        expect(self.page.get_by_role("slider", name="专注时长")).to_have_value("25")
+        self.page.reload()
+        self.check("00:45", 0)
+
+    def test_pressing_defaults_commits_and_resets_a_local_minute_draft_in_one_click(self):
+        self.page.get_by_role("spinbutton", name="短休分钟数").fill("11")
+        self.click("恢复默认时长")
+        expect(self.page.get_by_role("slider", name="短休时长")).to_have_value("5")
+        self.check("25:00", 0)
+
     def test_restore_default_durations_preserves_active_round(self):
         sliders = self.page.get_by_role("slider")
         sliders.nth(1).press("End")
