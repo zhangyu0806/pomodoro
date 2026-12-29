@@ -2159,6 +2159,38 @@ class TimerTest(BrowserTest):
         self.clock.fast_forward(57_500)
         self.check_today(1, 1)
 
+    def test_held_enter_toggles_the_theme_history_and_backup_only_once(self):
+        history = self.page.get_by_role("button", name="近 7 天")
+        for target in (self.page.locator("header button"), history, self.page.locator("summary")):
+            target.focus()
+            target.evaluate("el => { window.activations = 0; el.addEventListener('click', () => activations++); }")
+            for _ in range(4):
+                self.page.keyboard.down("Enter")
+            self.page.keyboard.up("Enter")
+            self.assertEqual(self.page.evaluate("activations"), 1)
+        expect(self.page.locator("html")).to_have_attribute("data-theme", "dark")
+        expect(history).to_have_attribute("aria-expanded", "true")
+        expect(self.page.get_by_role("button", name="导出备份")).to_be_visible()
+        self.page.keyboard.press("Enter")
+        expect(self.page.get_by_role("button", name="导出备份")).to_be_hidden()
+
+    def test_auto_repeat_still_works_in_the_backup_editor_and_duration_slider(self):
+        slider = self.page.get_by_role("slider", name="专注时长")
+        slider.focus()
+        for _ in range(3):
+            self.page.keyboard.down("ArrowRight")
+        self.page.keyboard.up("ArrowRight")
+        expect(slider).to_have_value("4")
+        self.page.locator("summary").click()
+        self.click("粘贴备份")
+        field = self.page.get_by_role("textbox", name="粘贴备份内容")
+        field.fill("draft")
+        field.press("End")
+        for _ in range(3):
+            self.page.keyboard.down("Enter")
+        self.page.keyboard.up("Enter")
+        expect(field).to_have_value("draft\n\n\n")
+
     def test_old_press_cannot_start_focus_after_missing_a_whole_break(self):
         self.check_repeated_break("开始专注", deliver_last=False)
 

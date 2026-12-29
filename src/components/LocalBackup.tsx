@@ -273,11 +273,6 @@ export function LocalBackup({
       }}
       onClickCapture={(event) => backupControlDuringEdit(event.target)?.focus({ preventScroll: true })}
       onKeyDown={(event) => {
-        // Confirm and undo return focus to the file picker while Enter can still be held.
-        if (event.key === "Enter" && event.repeat && event.target instanceof HTMLButtonElement) {
-          event.preventDefault();
-          return;
-        }
         if (event.key !== "Escape") return;
         if (showPaste || transfer?.kind === "copy") {
           event.preventDefault();

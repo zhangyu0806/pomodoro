@@ -62,7 +62,14 @@ export default function App() {
   const finishHint = running ? "finish-time" : undefined;
   const durationHint = (m: Mode) => mode === m && durationChanged ? "next-duration" : undefined;
 
-  function handleFileKey(event: KeyboardEvent) {
+  function handleControlKey(event: KeyboardEvent) {
+    // Enter repeats can toggle a panel back shut or activate a new button
+    // after focus moves. Leave text editing and slider keys native.
+    if (event.key === "Enter" && event.repeat &&
+        event.target instanceof HTMLElement && event.target.matches("button, summary")) {
+      event.preventDefault();
+      return;
+    }
     const control = unfocusedFileControl(event);
     if (!control) return;
     // Losing focus while holding Space cancels the click. Read any pause
@@ -179,7 +186,7 @@ export default function App() {
 
   return (
     <div className="@container min-h-screen bg-[var(--color-bg)] text-[var(--color-text)]"
-      onKeyDownCapture={handleFileKey} onKeyUpCapture={handleFileKey}>
+      onKeyDownCapture={handleControlKey} onKeyUpCapture={handleControlKey}>
       <header className="flex items-center gap-3 px-6 py-4 narrow:gap-2 narrow:px-2 narrow:py-1 border-b-[1.5px] border-[var(--color-border)]">
         <span className="type-h3">番茄钟</span>
         <span className="type-label text-[var(--color-text-muted)] narrow:hidden">FOCUS TIMER</span>
