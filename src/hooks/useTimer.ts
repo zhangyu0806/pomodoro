@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { createBackup, type Backup, type RestoreResult } from "../backup";
+import { createBackup, type Backup, type RestoreResult, type RestoreSnapshot } from "../backup";
 import { dayKey, recentDays } from "../history";
 import { FILE_SYNC_MS, readStorage, writeStorage, type SaveStatus } from "../storage";
 import { useCompletionNotice } from "./useCompletionNotice";
@@ -261,15 +261,16 @@ export function useTimer() {
   }
 
   // Pin a preview to the save we just read, before the asynchronous file read.
-  function syncSnapshot() {
-    return savedSession(reviewSession());
+  function syncSnapshot(): RestoreSnapshot {
+    const current = reviewSession();
+    return { value: savedSession(current), lastStart: lastStart(current.timer) };
   }
 
-  // A pause has no run ID in the portable timer. A quick restart and pause
-  // can put back the exact same bytes between pointer down and release.
+  // A pause has no run ID in the portable timer. Restarting and pausing
+  // can put back the exact same bytes before a click, restore or undo.
   // Compare only the run, since another tab may refresh its observation.
-  function lastStart(): string | null | undefined {
-    if (pageOnly || running || remainingMs === 0) return;
+  function lastStart(current = timer): string | null | undefined {
+    if (pageOnly || current.deadline !== null || current.remainingMs === 0) return;
     const point = readStorage(CHECKPOINT);
     if (!point) return point;
     try {
@@ -288,13 +289,15 @@ export function useTimer() {
     return protectLocal ? { durations, timer: readClock().update(timer) } : current;
   }
 
-  function applyBackup(next: Session, expected: string, temporary = false): RestoreResult {
+  function applyBackup(next: Session, expected: RestoreSnapshot, temporary = false): RestoreResult {
     const isolated = pageOnly || temporary;
     // Do not replace changes from another tab or an edit made during the preview.
     const shared = isolated ? null : readStorage(KEY);
-    if (expected !== snapshot || (!isolated && stored.current !== shared)) {
+    const latest = isolated ? undefined : lastStart();
+    const restarted = latest && expected.lastStart !== undefined && latest !== expected.lastStart;
+    if (expected.value !== snapshot || restarted || (!isolated && stored.current !== shared)) {
       reviewSession();
-      return expected === snapshot && shared === undefined ? "unavailable" : null;
+      return expected.value === snapshot && shared === undefined ? "unavailable" : null;
     }
     const { now, target, update } = readClock();
     // A restore or undo can leave both deadlines null, so the effect won't rerun.
@@ -318,7 +321,7 @@ export function useTimer() {
     setSession(restored);
     // Freeze the outgoing timer at confirmation, not at preview or undo time.
     const previous = createBackup({ durations, timer: update(timer) }, now).session;
-    return { previous, after: raw };
+    return { previous, after: { value: raw, lastStart: isolated ? undefined : lastStart(restored.timer) } };
   }
 
   // Read shared changes before queuing an action. Updated settings can coexist

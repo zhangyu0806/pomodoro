@@ -1607,6 +1607,55 @@ class BackupTest(BrowserTest):
         expect(undo).to_have_count(0)
         self.assertEqual(other.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
 
+    def test_preview_must_be_renewed_after_a_pause_was_replaced_with_equal_time(self):
+        self.click("开始")
+        self.clock.fast_forward(12_789)
+        self.click("暂停")
+        other = self.miss_storage_events()
+        self.open_backup()
+        changed = json.loads(self.download())
+        changed["session"]["durations"]["focus"] = 30
+        self.select(json.dumps(changed).encode())
+        expect(self.page.get_by_role("button", name="确认恢复")).to_be_visible()
+        saved = self.replace_pause_with_same_time(other)
+        self.click("确认恢复")
+        self.assertEqual(other.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+        self.click("重新预览")
+        self.click("确认恢复")
+        self.assertEqual(json.loads(self.download())["session"], changed["session"])
+        self.click("撤销恢复")
+        self.assertEqual(json.loads(self.download())["session"], json.loads(saved))
+
+    def test_undo_cannot_replace_a_new_pause_with_the_same_remainder(self):
+        self.click("开始")
+        self.clock.fast_forward(12_789)
+        self.click("暂停")
+        self.open_backup()
+        raw = self.download()
+        self.click("重置")
+        other = self.miss_storage_events()
+        self.open_backup()
+        self.select(raw)
+        self.click("确认恢复")
+        expect(self.page.get_by_role("button", name="撤销恢复")).to_be_visible()
+        saved = self.replace_pause_with_same_time(other)
+        self.click("撤销恢复")
+        self.assertEqual(other.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+        self.check("00:48", 0)
+        expect(self.page.get_by_text("未撤销恢复", exact=False)).to_be_visible()
+        expect(self.page.get_by_role("button", name="撤销恢复")).to_have_count(0)
+
+    def replace_pause_with_same_time(self, other):
+        saved = "localStorage.getItem('pomodoro:v1')"
+        checkpoint = "JSON.parse(localStorage.getItem('pomodoro:checkpoint')).runId"
+        expect(other.get_by_role("status")).to_have_text("专注已暂停")
+        before, original = other.evaluate(saved), other.evaluate(checkpoint)
+        other.get_by_role("button", name="继续").click()
+        other.get_by_role("button", name="暂停").click()
+        self.assertNotEqual(other.evaluate(checkpoint), original)
+        self.assertEqual(other.evaluate(saved), before)
+        return before
+
     def test_undo_only_while_unchanged_and_not_after_reload(self):
         self.open_backup()
         raw = self.download()

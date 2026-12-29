@@ -4,7 +4,9 @@ import { advance, isPaused, MODES, validMinutes, validTimer, type Session } from
 const FORMAT = "pomodoro-backup-v1";
 export const MAX_BACKUP_BYTES = 16 * 1024;
 export type Backup = { format: typeof FORMAT; createdAt: number; session: Session };
-export type RestorePoint = { previous: Session; after: string };
+// Only the importing tab keeps this comparison. Never add it to a backup.
+export type RestoreSnapshot = { value: string; lastStart?: string | null };
+export type RestorePoint = { previous: Session; after: RestoreSnapshot };
 export type RestoreResult = RestorePoint | "unavailable" | null;
 
 // Project only timer fields. A portable snapshot never starts a second live timer.

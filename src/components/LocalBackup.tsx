@@ -1,6 +1,8 @@
 import { Fragment, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { flushSync } from "react-dom";
-import { createBackup, MAX_BACKUP_BYTES, readBackup, type Backup, type RestorePoint, type RestoreResult } from "../backup";
+import {
+  createBackup, MAX_BACKUP_BYTES, readBackup, type Backup, type RestorePoint, type RestoreResult, type RestoreSnapshot,
+} from "../backup";
 import { downloadFile } from "../download";
 import { previewHistory, type FocusDay, type Totals } from "../history";
 import { useFocusFallback } from "../hooks/useFocusFallback";
@@ -16,8 +18,8 @@ interface Props {
   week: FocusDay[];
   sessionForExport: () => Session;
   snapshot: string;
-  reviewSnapshot: () => string;
-  applyBackup: (next: Session, expected: string, temporary?: boolean) => RestoreResult;
+  reviewSnapshot: () => RestoreSnapshot;
+  applyBackup: (next: Session, expected: RestoreSnapshot, temporary?: boolean) => RestoreResult;
   recovery: Backup | null;
   dismissRecovery: () => void;
 }
@@ -25,7 +27,7 @@ interface Props {
 type Transfer = { kind: "download" | "copy"; text: string; fromRecovery: Backup | null };
 // After a conflict retain the validated backup without a confirmation token.
 // Only an explicit new preview may bind it to the latest session.
-type Proposal = ({ backup: Backup; before: string } | { retry: Backup }) & { offerTemporary?: boolean };
+type Proposal = ({ backup: Backup; before: RestoreSnapshot } | { retry: Backup }) & { offerTemporary?: boolean };
 const textArea = "w-full min-w-0 p-2 type-mono bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[var(--radius-input)]";
 
 function changedDuration({ timer, durations }: Session) {
@@ -134,7 +136,7 @@ export function LocalBackup({
 
   // Only the importing tab holds the previous session. Never persist or export it.
   useEffect(() => {
-    if (undo && snapshot !== undo.after) setUndo(null);
+    if (undo && snapshot !== undo.after.value) setUndo(null);
   }, [snapshot, undo]);
 
   // Focus alone can leave a newly inserted field below the viewport. Reveal
@@ -238,7 +240,7 @@ export function LocalBackup({
       setMessage("");
       return;
     }
-    if (restored.after !== snapshot) setUndo(restored);
+    if (restored.after.value !== snapshot) setUndo(restored);
     closePreview();
     setMessage(temporary ? "备份已恢复到本页。刷新或关闭前请导出备份。" : "已恢复时长、进度和专注统计。");
   }
@@ -247,6 +249,7 @@ export function LocalBackup({
     if (!undo) return;
     const restored = applyBackup(undo.previous, undo.after);
     if (!restored || restored === "unavailable") {
+      if (!restored) setUndo(null);
       setMessage("本机进度已变更或存储不可用，未撤销恢复。");
       return;
     }
@@ -408,7 +411,7 @@ export function LocalBackup({
         )}
         <div ref={feedback} className="grid gap-2 scroll-my-2 empty:hidden mt-2">
           {message && <p>{message}</p>}
-          {!proposal && undo && undo.after === snapshot && (
+          {!proposal && undo && undo.after.value === snapshot && (
             <div className="grid justify-items-start gap-2">
               <p>刷新页面或更改计时与时长前可撤销。原先运行中的计时将恢复为暂停。</p>
               <Button ref={undoButton} variant="ghost" onClick={undoRestore}>撤销恢复</Button>
