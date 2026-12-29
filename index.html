@@ -2,72 +2,33 @@
 <html lang="zh-CN" data-preset="warm" data-theme="light">
 <head>
   <meta charset="UTF-8" />
+  <script data-file-recovery>
+    // The inline module can be cut off before the browser reaches the body.
+    const incompleteFile = "请重新获取完整的单文件版，再用浏览器打开。";
+    document.addEventListener("DOMContentLoaded", () => {
+      if (document.getElementById("root")) return;
+      document.title = "加载失败 · 番茄钟";
+      const hint = document.createElement("main");
+      hint.setAttribute("role", "alert");
+      hint.textContent = incompleteFile;
+      document.body.append(hint);
+    }, { once: true });
+  </script>
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>番茄钟 Pomodoro</title>
   <link rel="icon" href="/timer.svg" type="image/svg+xml" />
   <link rel="manifest" href="/manifest.webmanifest" />
-  <script>
-    // The web build loads CSS without blocking the timer. Avoid a flash of
-    // unstyled controls, but keep them usable if the stylesheet never arrives.
-    const page = document.documentElement;
-    const showPage = () => page.style.removeProperty("visibility");
-    if (page.hasAttribute("data-deferred-styles")) {
-      page.style.visibility = "hidden";
-      document.addEventListener("load", (event) => {
-        const link = event.target;
-        if (link instanceof HTMLLinkElement && link.rel === "stylesheet" && link.media === "not all") {
-          link.media = "all";
-          showPage();
-        }
-      }, true);
-    }
-    // A pending module delays both DOMContentLoaded and the load event.
-    const slowLoad = setTimeout(() => {
-      showPage();
-      const waiting = document.getElementById("load-wait");
-      if (waiting) waiting.hidden = false;
-    }, 8000);
-    window.addEventListener("load", () => {
-      clearTimeout(slowLoad);
-      showPage();
-    }, { once: true });
-
-    // This must work even when neither the entry module nor the worker can start.
-    window.addEventListener("error", (event) => {
-      if (!(event.target instanceof HTMLScriptElement || event instanceof ErrorEvent)) return;
-      clearTimeout(slowLoad);
-      const reveal = () => {
-        showPage();
-        const fallback = document.getElementById("load-error");
-        if (fallback) {
-          document.getElementById("load-wait").hidden = true;
-          if (location.protocol === "file:") {
-            const message = fallback.querySelector("p");
-            const action = fallback.querySelector("a");
-            if (document.documentElement.hasAttribute("data-standalone")) {
-              message.textContent = "请重新获取完整的单文件版，再用浏览器打开。";
-              action.remove();
-            } else {
-              message.textContent = "这是网站入口。离线使用请打开同一文件夹里的 pomodoro.html。";
-              action.href = "./pomodoro.html";
-              action.textContent = "打开单文件版";
-            }
-          }
-          fallback.hidden = false;
-          document.title = "加载失败 · 番茄钟";
-        }
-      };
-      if (document.readyState === "loading") {
-        document.addEventListener("DOMContentLoaded", reveal, { once: true });
-      } else {
-        reveal();
-      }
-    }, true);
-  </script>
 </head>
 <body>
-  <noscript>番茄钟需要 JavaScript 才能计时。请在允许脚本运行的浏览器中打开。</noscript>
   <div id="root">
+    <a id="retry" hidden href="">重新加载</a>
+    <script>
+      const retry = document.getElementById("retry");
+      let showWait = () => { retry.hidden = false; };
+      const slowLoad = setTimeout(() => showWait(), 8000);
+      addEventListener("load", () => { retry.hidden = false; }, { once: true });
+    </script>
+    <noscript>番茄钟需要 JavaScript 才能计时。请在允许脚本运行的浏览器中打开。</noscript>
     <p id="load-wait" hidden role="status" class="max-w-[34rem] mx-auto px-6 py-section-md">
       番茄钟仍在加载，完成后会自动恢复已保存的进度。你也可以<a class="underline" href="">重新加载</a>。
     </p>
@@ -77,6 +38,65 @@
       <a class="inline-block mt-3 underline" href="">重新加载</a>
     </main>
   </div>
+  <script>
+    // The retry link precedes this script so it also works if the response
+    // stops mid-document, before any worker has been installed.
+    const page = document.documentElement;
+    const showPage = () => page.style.removeProperty("visibility");
+    if (page.hasAttribute("data-deferred-styles")) {
+      if (retry.hidden) page.style.visibility = "hidden";
+      function applyStyles(link) {
+        link.media = "all";
+        showPage();
+      }
+      for (const link of document.querySelectorAll('link[rel="stylesheet"][media="not all"]')) {
+        if (link.sheet) applyStyles(link);
+        else link.addEventListener("load", () => applyStyles(link), { once: true });
+      }
+    }
+
+    showWait = () => {
+      showPage();
+      const waiting = document.getElementById("load-wait");
+      if (waiting) waiting.hidden = false;
+    };
+    // A missing module tag doesn't fire an error. After a successful
+    // start React will already have replaced everything inside the root.
+    function reveal() {
+      showPage();
+      retry.remove();
+      const fallback = document.getElementById("load-error");
+      if (!fallback?.hidden) return;
+      document.getElementById("load-wait").hidden = true;
+      if (location.protocol === "file:") {
+        const message = fallback.querySelector("p");
+        const action = fallback.querySelector("a");
+        if (page.hasAttribute("data-standalone")) {
+          message.textContent = incompleteFile;
+          action.remove();
+        } else {
+          message.textContent = "这是网站入口。离线使用请打开同一文件夹里的 pomodoro.html。";
+          action.href = "./pomodoro.html";
+          action.textContent = "打开单文件版";
+        }
+      }
+      fallback.hidden = false;
+      document.title = "加载失败 · 番茄钟";
+    }
+    window.addEventListener("load", () => {
+      clearTimeout(slowLoad);
+      reveal();
+    }, { once: true });
+    window.addEventListener("error", (event) => {
+      if (!(event.target instanceof HTMLScriptElement || event instanceof ErrorEvent)) return;
+      clearTimeout(slowLoad);
+      if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", reveal, { once: true });
+      } else {
+        reveal();
+      }
+    }, true);
+  </script>
   <script type="module" src="/src/main.tsx"></script>
 </body>
 </html>

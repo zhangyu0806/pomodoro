@@ -38,7 +38,10 @@ export function standalone(): Plugin {
       this.emitFile({ type: "asset", fileName: "pomodoro.html", source: html });
       // The web page can verify an on-demand download without precaching it.
       const digest = createHash("sha256").update(html).digest("base64");
-      entry.source = entry.source.replace("<html ", `<html data-portable-integrity="sha256-${digest}" `);
+      // The web entry needs to reach its retry link in the first chunk.
+      entry.source = entry.source
+        .replace(/\s*<script data-file-recovery>[^]*?<\/script>/, "")
+        .replace("<html ", `<html data-portable-integrity="sha256-${digest}" `);
     },
   };
 }

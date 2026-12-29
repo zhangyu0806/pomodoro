@@ -24,10 +24,16 @@ export function offline(fonts: string[]): Plugin {
       }
       // Before the worker is installed, even an empty JS response can appear
       // to load successfully. Let the browser trigger the page's retry UI.
-      entry.source = entry.source.replace(/<script\b[^>]*\bsrc="\.\/([^"]+)"[^>]*>/g, (tag, path) => {
+      const modules: string[] = [];
+      entry.source = entry.source.replace(/\s*(<script\b[^>]*\bsrc="\.\/([^"]+)"[^>]*><\/script>)/g, (_, tag, path) => {
         if (!integrity[path]) this.error(`Missing entry script: ${path}`);
-        return tag.replace("<script ", `<script integrity="${integrity[path]}" `);
+        modules.push(tag.replace("<script ", `<script integrity="${integrity[path]}" `));
+        return "";
       });
+      // Vite hoists the module into the head. Keep the retry control and
+      // startup handlers available even if the server stops before the module.
+      if (!modules.length) this.error("Missing timer module");
+      entry.source = entry.source.replace("</body>", `  ${modules.join("\n  ")}\n</body>`);
       // A stalled stylesheet must not block the module or the retry link.
       // The entry script applies the stylesheet as soon as it loads.
       entry.source = entry.source

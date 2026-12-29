@@ -343,6 +343,31 @@ class StandaloneTest(unittest.TestCase):
             expect(other.get_by_role("timer")).to_have_text("24:27")
             expect(page.locator("summary")).not_to_contain_text("有未保存的进度")
 
+    def test_incomplete_download_explains_recovery_without_changing_progress(self):
+        with TemporaryDirectory(prefix="pomo-") as directory, sync_playwright() as playwright:
+            engine = getattr(playwright, os.environ.get("POMODORO_BROWSER", "chromium"))
+            target = Path(directory) / "番茄钟.html"
+            full = (Path(__file__).resolve().parents[1] / "dist" / "pomodoro.html").read_bytes()
+            target.write_bytes(full)
+            with closing(engine.launch()) as browser:
+                page = browser.new_page()
+                page.goto(target.as_uri())
+                page.get_by_role("button", name="开始", exact=True).click()
+                page.get_by_role("button", name="暂停").click()
+                saved = page.evaluate("localStorage.getItem('pomodoro:v1')")
+                for size in (1024, len(full) // 2, full.index(b"<style>") + 1024):
+                    with self.subTest(size=size):
+                        target.write_bytes(full[:size])
+                        page.goto(target.as_uri())
+                        expect(page.get_by_role("alert")).to_contain_text("请重新获取完整的单文件版")
+                        expect(page.get_by_role("link")).to_have_count(0)
+                        expect(page).to_have_title("加载失败 · 番茄钟")
+                        self.assertEqual(page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+                target.write_bytes(full)
+                page.goto(target.as_uri())
+                expect(page.get_by_role("status")).to_have_text("专注已暂停")
+                self.assertEqual(page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+
     def test_disk_entry_offers_portable_timer_when_site_assets_cannot_load(self):
         with TemporaryDirectory(prefix="pomo-") as directory, sync_playwright() as playwright:
             engine = getattr(playwright, os.environ.get("POMODORO_BROWSER", "chromium"))

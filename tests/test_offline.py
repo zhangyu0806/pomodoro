@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import random
+import re
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 import time
@@ -952,6 +953,54 @@ class OfflineTest(unittest.TestCase):
         self.page.reload()
         expect(self.page.get_by_role("status")).to_have_text("专注中")
         self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+
+    def test_stalled_first_kilobyte_supports_keyboard_retry_before_disconnect(self):
+        self.block_request("/pomodoro/", prefix_size=1024)
+        self.page.goto(self.base, wait_until="commit")
+        retry = self.page.get_by_role("link", name="重新加载")
+        expect(retry).to_be_visible(timeout=10_000)
+        self.assertEqual(self.page.evaluate("document.readyState"), "loading")
+        self.site.blocked_path = None
+        retry.press("Enter")
+        expect(self.page.get_by_role("timer")).to_have_text("25:00")
+        self.site.gate.set()
+        # Like load(), verify that this first installation controls the page
+        # before opening the panel. An already offered download stays visible.
+        self.page.wait_for_function("!!navigator.serviceWorker.controller")
+        self.assertEqual(self.page.evaluate("navigator.serviceWorker.controller.scriptURL"), self.base + "sw.js")
+        self.check_offline_status(True)
+        self.stop_site()
+        self.page.reload()
+        expect(self.page.get_by_role("timer")).to_have_text("25:00")
+        expect(retry).to_have_count(0)
+
+    def test_partial_first_visit_can_retry_even_if_the_script_is_missing(self):
+        key = "/pomodoro/index.html"
+        original = self.site.files[key]
+        script = next(name for name in self.site.files if name.endswith(".js") and "/assets/" in name)
+        bundle = self.site.files.pop(script)
+        for size in (1024, original.index(b'<main id="load-error"')):
+            with self.subTest(size=size):
+                self.site.files[key] = original[:size]
+                self.page.goto(self.base)
+                expect(self.page.get_by_role("link", name="重新加载")).to_be_visible()
+                self.assertIsNone(self.page.evaluate("localStorage.getItem('pomodoro:v1')"))
+        self.site.files[key] = original
+        self.site.files[script] = bundle
+        self.page.get_by_role("link", name="重新加载").press("Enter")
+        expect(self.page.get_by_role("timer")).to_have_text("25:00")
+
+    def test_missing_module_tag_on_first_visit_offers_retry(self):
+        key = "/pomodoro/index.html"
+        original = self.site.files[key]
+        self.site.files[key], removed = re.subn(rb'<script[^>]+src="[^"]+"[^>]*>\s*</script>', b"", original)
+        self.assertEqual(removed, 1)
+        self.page.goto(self.base)
+        expect(self.page.get_by_role("heading", name="番茄钟加载失败")).to_be_visible()
+        self.assertIsNone(self.page.evaluate("localStorage.getItem('pomodoro:v1')"))
+        self.site.files[key] = original
+        self.page.get_by_role("link", name="重新加载").click()
+        expect(self.page.get_by_role("timer")).to_have_text("25:00")
 
     def test_script_outage_on_first_visit_can_retry_without_a_worker(self):
         script = next(name for name in self.site.files if "/assets/" in name and name.endswith(".js"))
