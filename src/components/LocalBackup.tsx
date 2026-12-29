@@ -277,7 +277,8 @@ export function LocalBackup({
       }}
       onClickCapture={(event) => backupControlDuringEdit(event.target)?.focus({ preventScroll: true })}
       onKeyDown={(event) => {
-        if (event.key !== "Escape") return;
+        // A held Escape must not discard the draft or preview just uncovered.
+        if (event.key !== "Escape" || event.repeat || event.nativeEvent.isComposing) return;
         if (showPaste || transfer?.kind === "copy") {
           event.preventDefault();
           closeTransfer();

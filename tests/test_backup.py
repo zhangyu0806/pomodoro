@@ -1558,6 +1558,56 @@ class BackupTest(BrowserTest):
         self.check("02:00", 0)
         self.assertEqual(choosers, [])
 
+    def test_held_escape_closes_only_the_export_above_a_paste_draft(self):
+        self.check_held_escape(preview=False)
+
+    def test_held_escape_closes_only_the_export_above_a_restore_preview(self):
+        self.check_held_escape(preview=True)
+
+    def check_held_escape(self, preview):
+        self.open_backup()
+        raw = self.download().decode()
+        self.click("粘贴备份")
+        draft = self.page.get_by_role("textbox", name="粘贴备份内容")
+        draft.fill(raw)
+        draft.evaluate("el => el.setSelectionRange(10, 36, 'backward')")
+        if preview:
+            self.click("预览备份")
+            confirm = self.page.get_by_role("button", name="确认恢复")
+            expect(confirm).to_be_visible()
+        self.page.evaluate("() => { URL.createObjectURL = () => { throw new Error('blocked'); }; }")
+        self.click("导出备份")
+        text = self.page.get_by_role("textbox", name="备份内容", exact=True)
+        expect(text).to_be_focused()
+        self.page.keyboard.down("Escape")
+        expect(text).to_have_count(0)
+        self.page.keyboard.down("Escape")
+        self.page.keyboard.up("Escape")
+        if preview:
+            expect(confirm).to_be_visible()
+            expect(self.page.get_by_role("button", name="导出备份")).to_be_focused()
+        else:
+            expect(draft).to_be_focused()
+            expect(draft).to_have_value(raw)
+            selection = draft.evaluate("el => [el.selectionStart, el.selectionEnd, el.selectionDirection]")
+            self.assertEqual(selection, [10, 36, "backward"])
+        self.page.keyboard.press("Escape")
+        target = "选择备份" if preview else "粘贴备份"
+        expect(self.page.get_by_role("button", name=target)).to_be_focused()
+
+    def test_cancelling_composition_does_not_close_the_paste_draft(self):
+        self.open_backup()
+        self.click("粘贴备份")
+        draft = self.page.get_by_role("textbox", name="粘贴备份内容")
+        draft.fill("unfinished")
+        self.assertTrue(draft.evaluate("""el => el.dispatchEvent(new KeyboardEvent("keydown", {
+            bubbles: true, cancelable: true, isComposing: true, key: "Escape"
+        }))"""))
+        expect(draft).to_be_focused()
+        expect(draft).to_have_value("unfinished")
+        self.page.keyboard.press("Escape")
+        expect(draft).to_have_count(0)
+
     def test_held_enter_cannot_overwrite_the_paste_selection_when_closing_an_export(self):
         self.open_backup()
         backup = json.loads(self.download())
