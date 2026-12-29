@@ -2273,6 +2273,9 @@ class TimerTest(BrowserTest):
         self.click("开始")
         self.clock.fast_forward(60_000)
         other = self.delay_tab_events()
+        # A late completion claim can independently read the new setting.
+        # Keep it pending so the Enter handler must pick up the missed edit.
+        self.hold_notice_database()
         for label, mode, minutes in (("重来", "专注", 2), ("开始短休", "短休", 6)):
             other.get_by_role("slider", name=mode + "时长").press("ArrowRight")
             expect(self.page.get_by_role("slider", name=mode + "时长")).not_to_have_value(str(minutes))
@@ -2281,6 +2284,30 @@ class TimerTest(BrowserTest):
             expect(other).to_have_title(f"0{minutes}:00 {mode}中 · 番茄钟")
             self.clock.fast_forward(minutes * 60_000)
             self.check("00:00", 2)
+        self.page.evaluate("releaseNotice()")
+        self.page.wait_for_function("window.released")
+
+    def test_single_enter_after_the_notice_has_already_picked_up_the_edit(self):
+        self.click("开始")
+        self.clock.fast_forward(60_000)
+        other = self.delay_tab_events()
+        self.hold_notice_database()
+        self.watch_completion(self.page)
+        self.page.evaluate("attend(true, true)")
+        other.evaluate("document.hasFocus = () => false")
+        self.click("重来")
+        self.clock.fast_forward(60_000)
+        self.check("00:00", 2)
+        other.get_by_role("slider", name="短休时长").press("ArrowRight")
+        field = self.page.get_by_role("slider", name="短休时长")
+        expect(field).to_have_value("5")
+        self.page.evaluate("releaseNotice()")
+        self.page.wait_for_function("window.released")
+        expect(field).to_have_value("6")
+        self.assertEqual(self.page.evaluate("notices"), ["专注已完成。可以开始短休。"])
+        self.page.get_by_role("button", name="开始短休").press("Enter")
+        self.check("06:00", 2)
+        expect(other).to_have_title("06:00 短休中 · 番茄钟")
 
     def test_local_minute_commit_and_unrelated_edits_still_allow_one_press(self):
         self.click("开始")

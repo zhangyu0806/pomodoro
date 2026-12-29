@@ -47,7 +47,7 @@ export default function App() {
   const replayButton = useFocusFallback(primaryAction);
   const defaultsButton = useFocusFallback(focusDuration);
   const {
-    mode, totals, running, paused, deadline, runId, pausedMs, durations, switchMode, toggleTimer, setDuration, remaining, progress,
+    mode, totals, running, paused, deadline, runId, savedProgress, durations, switchMode, toggleTimer, setDuration, remaining, progress,
     nextMode, startNext, discarded, undoDiscard, resetDurations, durationChanged, hasCustomDurations, week, saveStatus, announce,
     sessionForExport, snapshot, syncSnapshot, checkFileSession, applyBackup, recovery, dismissRecovery, reviewMinutes,
   } = useTimer();
@@ -86,7 +86,7 @@ export default function App() {
   } | null>(null);
   useLayoutEffect(() => {
     if (press.current) press.current.stale = true;
-  }, [mode, action, rounds, deadline, runId, pausedMs]);
+  }, [mode, action, rounds, deadline, runId, savedProgress]);
   function control(start?: Mode): HTMLAttributes<HTMLButtonElement> {
     // A different window can change the proposed duration without
     // changing the label. Pause and Resume do not use that setting.

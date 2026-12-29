@@ -37,6 +37,14 @@ function savedSession({ durations, timer }: Session) {
 
 const EMPTY_SESSION = savedSession(readSession(null));
 
+// Pauses and imported completions have no shared run ID. Two backups can
+// show the same time and round count but carry different work. Exclude
+// next-round settings so an unrelated edit never cancels a valid press.
+function progressKey(timer: Timer) {
+  if (timer.remainingMs !== 0 && !isPaused(timer)) return null;
+  return JSON.stringify([timer.durationMs, timer.remainingMs, timer.daily, timer.history]);
+}
+
 function reconcileRound(previous: string | null, pending: string | null, latest: Session, now: number, runId?: string) {
   if (!previous || !pending || latest.timer.deadline === null) return null;
   const local: Session = JSON.parse(pending); // Only snapshots produced by savedSession.
@@ -141,6 +149,7 @@ export function useTimer() {
   const week = useMemo(() => recentDays(today, totals), [today, totals]);
   const running = deadline !== null;
   const paused = isPaused(timer);
+  const savedProgress = progressKey(timer);
   // Completed focus rounds have already been credited, including after a reload.
   const focusRound = remainingMs === 0 ? rounds : rounds + 1;
   const nextMode: Mode = mode !== "focus" ? "focus"
@@ -294,8 +303,7 @@ export function useTimer() {
     // The window may not have received the setting shown by the other tab.
     if (start && received.durations[start] !== durations[start]) return false;
     const latest = received.timer;
-    return clock.sameRound(latest) &&
-      (running || (latest.remainingMs === remainingMs && isPaused(latest) === paused));
+    return clock.sameRound(latest) && (running || progressKey(latest) === savedProgress);
   }
 
   function switchMode(next: Mode) {
@@ -466,7 +474,7 @@ export function useTimer() {
     },
     nextMode, startNext, discarded, undoDiscard, durationChanged: durations[mode] * 60_000 !== durationMs,
     hasCustomDurations: MODES.some((m) => durations[m] !== DEFAULTS[m]),
-    deadline, runId: running ? runId : completedRun, pausedMs: paused ? remainingMs : null,
+    deadline, runId: running ? runId : completedRun, savedProgress,
     remaining: Math.ceil(remainingMs / 1000),
     progress: 1 - remainingMs / durationMs,
   };

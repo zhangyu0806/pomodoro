@@ -33,6 +33,63 @@ class BackupTest(BrowserTest):
         other.goto(BASE)
         return other
 
+    def test_held_reset_cannot_discard_an_imported_pause_with_the_same_remainder(self):
+        self.check_replaced_progress(paused=True)
+
+    def test_held_resume_checks_the_restored_history_after_missed_events(self):
+        self.check_replaced_progress(paused=True, missed=True)
+
+    def test_held_next_step_cannot_start_over_a_different_completed_backup(self):
+        self.check_replaced_progress(paused=False)
+
+    def check_replaced_progress(self, paused, missed=False):
+        self.click("开始")
+        self.clock.fast_forward(60_000)
+        if paused:
+            self.click("重来")
+            self.clock.fast_forward(12_000)
+            self.click("暂停")
+        self.open_backup()
+        raw = self.download()
+        # Portable backups intentionally omit the original run ID.
+        self.select(raw)
+        self.click("确认恢复")
+        if missed:
+            other = self.miss_storage_events()
+        else:
+            other = self.page.context.new_page()
+            other.goto(BASE)
+        incoming = json.loads(raw)
+        timer = incoming["session"]["timer"]
+        if missed:
+            timer["daily"]["minutes"] = 25
+        else:
+            timer["durationMs"] = 120_000
+        other.locator("summary").click()
+        other.locator('input[type="file"]').set_input_files({
+            "name": "other.json", "mimeType": "application/json", "buffer": json.dumps(incoming).encode(),
+        })
+        confirm = other.get_by_role("button", name="确认恢复")
+        expect(confirm).to_be_visible()
+        self.page.bring_to_front()
+        action = "开始短休" if not paused else "继续" if missed else "重置"
+        button = self.page.get_by_role("button", name=action, exact=True)
+        button.focus()
+        self.page.keyboard.down("Space")
+        confirm.evaluate("el => el.click()")
+        expect(other.get_by_text("已恢复时长", exact=False)).to_be_visible()
+        if missed:
+            self.check_today(1, 1)
+        else:
+            expect(self.page.get_by_role("slider", name="专注时长")).to_have_attribute(
+                "aria-describedby", "next-duration")
+        self.page.keyboard.up("Space")
+        self.assertEqual(json.loads(self.page.evaluate("localStorage.getItem('pomodoro:v1')")), incoming["session"])
+        self.check("00:48" if paused else "00:00", 1)
+        self.check_today(1, 25 if missed else 1)
+        self.click("继续" if paused else "开始短休")
+        expect(self.page.get_by_role("status")).to_have_text("专注中" if paused else "短休中")
+
     def test_opening_history_and_backup_rechecks_missed_local_changes(self):
         other = self.miss_storage_events()
         other.get_by_role("button", name="开始", exact=True).click()
