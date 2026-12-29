@@ -494,6 +494,93 @@ class OfflineTest(unittest.TestCase):
         expect(other.get_by_text("今日专注 1 轮 · 25 分钟", exact=True)).to_be_visible()
         self.assertEqual(other.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
 
+    def test_offline_start_does_not_wait_for_the_stylesheet_cache(self):
+        self.check_stalled_cache("style", offline=True)
+
+    def test_stalled_cache_reads_still_allow_the_online_timer(self):
+        self.check_stalled_cache("all")
+
+    def test_cache_access_throwing_still_allows_the_online_timer(self):
+        self.check_stalled_cache("denied")
+
+    def test_stalled_cache_reads_offline_offer_retry(self):
+        self.check_stalled_cache("all", offline=True)
+
+    def test_slow_but_available_cache_survives_a_failed_network_fallback(self):
+        self.check_stalled_cache("slow", offline=True)
+
+    def test_stalled_cleanup_after_eviction_does_not_delay_the_home_page(self):
+        self.check_stalled_cache("delete")
+
+    def check_stalled_cache(self, operation, offline=False):
+        worker = "/pomodoro/sw.js"
+        self.site.files[worker] = b"""
+            let held, release;
+            const waiting = new Promise(resolve => { release = resolve; });
+            function hold(owner, method) {
+                const original = owner[method];
+                owner[method] = function(input, ...args) {
+                    if (held === 'denied') throw new DOMException('blocked', 'SecurityError');
+                    const proceed = () => original.call(this, input, ...args);
+                    const style = (input.url || input).endsWith('.css');
+                    if (method === 'match' && held === 'slow') {
+                        // Let the network fallback fail before the cache responds.
+                        return new Promise(resolve => setTimeout(resolve, 1650)).then(proceed);
+                    }
+                    if (held === method || (method === 'match' && (held === 'all' || held === 'style' && style))) {
+                        return waiting.then(proceed);
+                    }
+                    return proceed();
+                };
+            }
+            hold(CacheStorage.prototype, 'match');
+            hold(Cache.prototype, 'match');
+            hold(CacheStorage.prototype, 'delete');
+            self.addEventListener('message', event => {
+                if (event.data?.command !== 'hold') return;
+                held = event.data.operation;
+                if (!held) release();
+                event.ports[0].postMessage(true);
+            });
+        """ + self.site.files[worker]
+        self.start_second_round()
+        self.page.clock.fast_forward(1_000)
+        self.page.get_by_role("button", name="暂停").click()
+        saved = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
+        if operation == "delete":
+            self.assertTrue(self.page.evaluate("""async () => {
+                const name = (await caches.keys()).find(k => k.startsWith('pomodoro:' + location.href));
+                return caches.delete(name);
+            }"""))
+        control = """operation => new Promise(resolve => {
+            const {port1, port2} = new MessageChannel();
+            port1.onmessage = e => { port1.close(); resolve(e.data); };
+            navigator.serviceWorker.controller.postMessage({command: 'hold', operation}, [port2]);
+        })"""
+        self.assertTrue(self.page.evaluate(control, operation))
+        self.site.disconnected = offline
+        other = self.context.new_page()
+        retry = other.get_by_role("link", name="重新加载")
+        try:
+            other.goto(self.base, wait_until="commit", timeout=5000)
+            if offline and operation == "all":
+                expect(retry).to_be_visible(timeout=3000)
+            else:
+                expect(other.get_by_role("timer")).to_have_text("24:59", timeout=3000)
+                expect(other.get_by_role("status")).to_have_text("专注已暂停")
+        finally:
+            self.assertTrue(self.page.evaluate(control, None))
+        self.site.disconnected = False
+        if offline and operation == "all":
+            retry.click()
+        expect(other.get_by_role("timer")).to_have_text("24:59")
+        self.check_offline_status(True)
+        self.stop_site()
+        other.reload(timeout=5000)
+        expect(other.get_by_role("timer")).to_have_text("24:59")
+        expect(other.get_by_text("今日专注 1 轮 · 25 分钟", exact=True)).to_be_visible()
+        self.assertEqual(other.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+
     def test_a_pending_script_cache_write_does_not_block_the_online_timer(self):
         worker = "/pomodoro/sw.js"
         self.site.files[worker] = b"""

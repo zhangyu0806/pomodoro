@@ -41,6 +41,12 @@ async function install() {
 }
 
 const pendingShell = new Map();
+let clearing;
+
+async function openForRepair() {
+  await clearing;
+  return caches.open(cacheName);
+}
 
 function trackRepair(file, write) {
   if (!build.shell.includes(file)) return write;
@@ -56,12 +62,23 @@ async function saveEntry(key, response, bytes) {
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   const integrity = "sha256-" + btoa(String.fromCharCode(...new Uint8Array(digest)));
   if (integrity !== build.integrity["index.html"]) return;
-  const cache = await caches.open(cacheName);
+  const cache = await openForRepair();
   await cache.put(key, response);
   return cache;
 }
 
-function repairEntry(key, response, bytes) {
+async function clearEmptyCache() {
+  const cache = await caches.open(cacheName);
+  if (!(await cache.keys()).length) await caches.delete(cacheName);
+}
+
+function repairEntry(key, response, bytes, empty) {
+  // After eviction WebKit can retain an empty cache that drops writes.
+  // Only repairs should wait for its removal. Never clear a cache just
+  // because a lookup stalled or because only the stylesheet survived.
+  if (empty && !clearing && !pendingShell.size) {
+    clearing = clearEmptyCache().catch(() => {}).finally(() => { clearing = undefined; });
+  }
   const write = saveEntry(key, response, bytes).catch(() => undefined);
   return trackRepair("index.html", write).then((cache) => {
     if (cache) return cacheOptional(cache);
@@ -80,21 +97,52 @@ async function activate() {
 // Let existing tabs finish using their own version before clearing its assets.
 self.addEventListener("activate", (event) => event.waitUntil(activate()));
 
-async function inspectShell(cache) {
-  const store = cache ?? await caches.open(cacheName);
-  const files = await Promise.all(build.shell.map((file) => store.match(absolute(file))));
+// A stalled lookup can prevent even the page's retry link from loading.
+function boundedRead(read, limit = 1000) {
+  let timer;
+  return Promise.race([
+    read,
+    new Promise((resolve) => { timer = setTimeout(() => resolve(null), limit); }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+// After one second try the network too. If it fails, a slow offline file
+// has one more second to arrive. Reuse the lookup already in progress.
+async function preferCache(read, download) {
+  const cached = await boundedRead(read);
+  if (cached?.response) return cached;
+  const network = download(cached);
+  if (cached !== null) return network;
+
+  const ready = (result) => result?.response?.ok ? result : Promise.reject();
+  return Promise.any([network.then(ready), boundedRead(read).then(ready)]).catch(() => network);
+}
+
+async function readCache(key) {
+  // Access itself may throw before the browser even returns a promise.
+  try {
+    return await caches.match(key, { cacheName });
+  } catch {
+    return null;
+  }
+}
+
+async function inspectShell(cache, files = build.shell) {
+  const results = await Promise.all(files.map((file) =>
+    cache ? cache.match(absolute(file)) : readCache(absolute(file))));
   return {
-    missing: build.shell.filter((file, index) => !usableResponse(file, files[index])),
-    entry: files[build.shell.indexOf("index.html")],
+    missing: files.filter((file, index) => !usableResponse(file, results[index])),
+    entry: results[files.indexOf("index.html")],
+    empty: results.every((response) => response === undefined),
   };
 }
 
 self.addEventListener("message", (event) => {
   if (event.data !== "pomodoro:check-offline" || !event.ports[0]) return;
-  event.waitUntil(Promise.all(pendingShell.values())
+  const check = Promise.all(pendingShell.values())
     .then(() => inspectShell())
-    .then(({ missing }) => !missing.length, () => false)
-    .then((ready) => event.ports[0].postMessage(ready)));
+    .then(({ missing }) => !missing.length, () => false);
+  event.waitUntil(boundedRead(check, 3000).then((ready) => event.ports[0].postMessage(ready === true)));
 });
 
 function recoveryPage(serverError = false) {
@@ -137,52 +185,40 @@ async function loadEntry(request) {
   }
 }
 
-function cachedEntry(shell) {
-  // A missing stylesheet still allows access to the timer and local backups.
-  if (shell?.missing.every((file) => file.endsWith(".css"))) return shell.entry;
+// The timer and backups remain accessible even when styles can't load.
+const required = build.shell.filter((file) => !file.endsWith(".css"));
+async function readEntry() {
+  const { entry, missing, empty } = await inspectShell(null, required);
+  return missing.length ? { missing, empty } : { response: entry };
 }
 
-async function navigate(request, key) {
-  const previous = new Map(pendingShell);
-  const shell = await inspectShell().catch(() => null);
-  const missing = shell?.missing;
-  const cached = cachedEntry(shell);
-  if (cached) return { response: cached };
+async function navigate(request, key, previous, snapshot) {
+  const { missing = [], empty } = snapshot ?? {};
   // The network may already serve a newer release than this worker.
   const { response, bytes } = await loadEntry(request);
-  if (bytes && !response.redirected && missing?.includes("index.html")) {
-    // After idle eviction WebKit can retain a cache that accepts writes but stays empty.
-    if (missing.length === build.shell.length) await caches.delete(cacheName).catch(() => {});
-    return { response, repair: repairEntry(key, response.clone(), bytes) };
+  if (bytes && !response.redirected && (!snapshot || missing.includes("index.html"))) {
+    return { response, repair: repairEntry(key, response.clone(), bytes, empty) };
   }
   // A second, now offline, navigation can arrive before the first one's
   // verified write finishes. Never delay a healthy network response or wait
   // for optional assets, and keep the retry page available if storage hangs.
-  const required = missing?.filter((file) => !file.endsWith(".css"));
-  if (response.status === 503 && required?.length && required.every((file) => previous.has(file))) {
-    let timeout;
-    const recovered = await Promise.race([
-      Promise.all(required.map((file) => previous.get(file))).then(() => inspectShell())
-        .then(cachedEntry).catch(() => undefined),
-      new Promise((resolve) => { timeout = setTimeout(resolve, 2500); }),
-    ]);
-    clearTimeout(timeout);
-    if (recovered) return { response: recovered };
+  if (response.status === 503 && missing.length && missing.every((file) => previous.has(file))) {
+    const repairs = Promise.all(missing.map((file) => previous.get(file))).then(readEntry);
+    const recovered = await boundedRead(repairs, 2500).catch(() => undefined);
+    if (recovered?.response) return recovered;
   }
   return { response };
 }
 
-async function serve(request, key) {
-  const cached = await caches.match(key, { cacheName }).catch(() => undefined);
-  const file = assets.get(key);
-  if (file && usableResponse(file, cached)) return { response: cached };
-  if (!file || request.mode === "navigate") return { response: await fetch(request) };
+async function serve(request, key, file) {
+  if (request.mode === "navigate") return { response: await fetch(request) };
   // The integrity-checked script can start the timer while its copy is
   // still being written. Clone before the browser consumes the response.
   const response = await fetch(reload(file));
-  if (!usableResponse(file, response)) return { response };
+  // A mislabeled 200 must not win against a usable cached script.
+  if (!usableResponse(file, response)) return { response: response.ok ? Response.error() : response };
   const copy = response.clone();
-  const write = caches.open(cacheName).then((cache) => cache.put(key, copy)).catch(() => {});
+  const write = openForRepair().then((cache) => cache.put(key, copy)).catch(() => {});
   return { response, repair: trackRepair(file, write) };
 }
 
@@ -200,10 +236,14 @@ self.addEventListener("fetch", (event) => {
     url.hash = "";
     if (url.href === scope) url.pathname += "index.html";
     if (url.href === absolute("index.html")) {
-      respond(event, navigate(request, url.href));
+      const previous = new Map(pendingShell);
+      respond(event, preferCache(readEntry(), (snapshot) => navigate(request, url.href, previous, snapshot)));
       return;
     }
   }
-  if (!assets.has(url.href)) return;
-  respond(event, serve(request, url.href));
+  const file = assets.get(url.href);
+  if (!file) return;
+  const cached = readCache(url.href).then((response) =>
+    usableResponse(file, response) ? { response } : undefined);
+  respond(event, preferCache(cached, () => serve(request, url.href, file)));
 });
