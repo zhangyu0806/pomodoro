@@ -488,6 +488,47 @@ class BackupTest(BrowserTest):
         self.click("确认恢复")
         self.check("01:00", 0)
 
+    def test_paste_without_blob_creation_still_checks_bytes_and_supports_undo(self):
+        self.open_backup()
+        raw = self.download().decode()
+        self.click("恢复默认时长")
+        self.page.evaluate("""() => {
+            window.Blob = new Proxy(Blob, {construct() { throw new DOMException('blocked', 'NotSupportedError'); }});
+        }""")
+        self.click("粘贴备份")
+        paste = self.page.get_by_role("textbox", name="粘贴备份内容")
+        oversized = json.dumps({**json.loads(raw), "extra": "钟" * 5500}, ensure_ascii=False)
+        paste.fill(oversized)
+        self.click("预览备份")
+        expect(self.page.get_by_text("无法读取这份备份", exact=False)).to_be_visible()
+        expect(paste).to_have_value(oversized)
+        paste.fill("\ufeff" + raw)
+        self.click("预览备份")
+        self.click("确认恢复")
+        self.check("01:00", 0)
+        self.click("撤销恢复")
+        self.check("25:00", 0)
+
+    def test_stalled_file_offers_paste_without_overwriting_a_new_draft(self):
+        self.open_backup()
+        raw = self.download()
+        self.click("开始")
+        self.page.evaluate("""() => {
+            File.prototype.text = () => new Promise(resolve => { window.finishRead = resolve; });
+        }""")
+        self.select(raw)
+        self.page.wait_for_function("typeof finishRead === 'function'")
+        self.clock.run_for(8_000)
+        expect(self.page.get_by_text("浏览器无法读取文件", exact=False)).to_contain_text("粘贴备份")
+        self.check("00:52", 0)
+        self.click("粘贴备份")
+        paste = self.page.get_by_role("textbox", name="粘贴备份内容")
+        paste.fill("new draft")
+        self.page.evaluate("text => finishRead(text)", raw.decode())
+        expect(paste).to_be_focused()
+        expect(paste).to_have_value("new draft")
+        expect(self.page.get_by_role("button", name="确认恢复")).to_have_count(0)
+
     def test_pasted_text_cannot_bypass_limits_or_conflict_checks(self):
         self.open_backup()
         raw = self.download().decode()
@@ -1792,6 +1833,22 @@ class BackupTest(BrowserTest):
         self.click("预览备份")
         self.page.wait_for_function("typeof finishPaste === 'function'")
         return field, raw
+
+    def test_stalled_paste_previews_the_original_text_once_and_rechecks_progress(self):
+        self.start_slow_paste()
+        self.click("开始")
+        self.clock.run_for(1_000)
+        self.click("确认恢复")
+        self.check("00:59", 0)
+        expect(self.page.get_by_role("button", name="重新预览")).to_be_visible()
+        self.page.evaluate("finishPaste()")
+        expect(self.page.get_by_role("button", name="确认恢复")).to_have_count(0)
+        self.click("重新预览")
+        self.click("确认恢复")
+        self.check("01:00", 0)
+        self.click("撤销恢复")
+        self.check("00:59", 0)
+        expect(self.page.get_by_role("status")).to_have_text("专注已暂停")
 
     def test_slow_paste_cannot_replace_a_new_draft_with_an_old_preview(self):
         field, raw = self.start_slow_paste()
