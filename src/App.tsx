@@ -50,7 +50,7 @@ export default function App() {
   const {
     mode, totals, running, paused, deadline, runId, savedProgress, durations, switchMode, toggleTimer, setDuration, remaining, progress,
     nextMode, startNext, discarded, undoDiscard, resetDurations, durationChanged, hasCustomDurations, week, saveStatus, announce,
-    sessionForExport, snapshot, syncSnapshot, checkFileSession, applyBackup, recovery, dismissRecovery, reviewMinutes,
+    sessionForExport, snapshot, syncSnapshot, checkFileSession, applyBackup, recovery, dismissRecovery, reviewMinutes, lastStart,
   } = useTimer();
   const { rounds } = totals;
   const time = formatTime(remaining);
@@ -96,7 +96,7 @@ export default function App() {
   // button, but never turn a held Pause into Start break or Undo into Reset.
   const press = useRef<{
     target: HTMLButtonElement; pointer: boolean; stale?: boolean; start?: Mode; minutes?: number;
-    settings?: typeof durations;
+    settings?: typeof durations; lastStart?: string | null;
   } | null>(null);
   useLayoutEffect(() => {
     if (press.current) press.current.stale = true;
@@ -110,7 +110,7 @@ export default function App() {
         return;
       }
       const minutes = start && (finished ? reviewMinutes(start) : durations[start]);
-      press.current = { target, pointer, start, minutes };
+      press.current = { target, pointer, start, minutes, lastStart: lastStart() };
     };
     return {
       onPointerDown(event) {
@@ -135,6 +135,12 @@ export default function App() {
           if (MODES.some(m => original[m] !== durations[m])) event.stopPropagation();
         } else if (held.stale || (held.start && held.minutes !== durations[held.start])) {
           event.stopPropagation();
+        } else if (held.lastStart !== undefined) {
+          const latest = lastStart();
+          if (latest && latest !== held.lastStart) {
+            event.stopPropagation();
+            syncSnapshot();
+          }
         }
       },
     };

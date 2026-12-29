@@ -265,6 +265,21 @@ export function useTimer() {
     return savedSession(reviewSession());
   }
 
+  // A pause has no run ID in the portable timer. A quick restart and pause
+  // can put back the exact same bytes between pointer down and release.
+  // Compare only the run, since another tab may refresh its observation.
+  function lastStart(): string | null | undefined {
+    if (pageOnly || running || remainingMs === 0) return;
+    const point = readStorage(CHECKPOINT);
+    if (!point) return point;
+    try {
+      const id = JSON.parse(point)?.runId;
+      return typeof id === "string" ? id : null;
+    } catch {
+      return null;
+    }
+  }
+
   function sessionForExport() {
     // If access returns on this very click, export the unsaved progress the
     // user could see. Otherwise honor any pause we missed from another tab.
@@ -489,7 +504,7 @@ export function useTimer() {
 
   return {
     mode, totals, running, paused, durations, switchMode, toggleTimer, setDuration, resetDurations, saveStatus, announce,
-    week, sessionForExport, snapshot, syncSnapshot, checkFileSession, applyBackup, reviewMinutes,
+    week, sessionForExport, snapshot, syncSnapshot, checkFileSession, applyBackup, reviewMinutes, lastStart,
     recovery, dismissRecovery: () => {
       if (pending.current) pending.current.hasRecovery = false;
       setRecovery(null);
