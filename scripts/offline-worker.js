@@ -23,7 +23,15 @@ async function install() {
   await cacheOptional(cache);
 }
 
-let pendingEntry;
+const pendingShell = new Map();
+
+function trackRepair(file, write) {
+  if (!build.shell.includes(file)) return write;
+  pendingShell.set(file, write);
+  return write.finally(() => {
+    if (pendingShell.get(file) === write) pendingShell.delete(file);
+  });
+}
 
 async function saveEntry(key, response, bytes) {
   // The server may already host a different version. Verify the exact response
@@ -38,9 +46,7 @@ async function saveEntry(key, response, bytes) {
 
 function repairEntry(key, response, bytes) {
   const write = saveEntry(key, response, bytes).catch(() => undefined);
-  pendingEntry = write;
-  return write.then((cache) => {
-    if (pendingEntry === write) pendingEntry = undefined;
+  return trackRepair("index.html", write).then((cache) => {
     if (cache) return cacheOptional(cache);
   });
 }
@@ -65,7 +71,7 @@ async function missingShell() {
 
 self.addEventListener("message", (event) => {
   if (event.data !== "pomodoro:check-offline" || !event.ports[0]) return;
-  event.waitUntil(Promise.resolve(pendingEntry).then(missingShell).then((files) => !files.length, () => false)
+  event.waitUntil(Promise.all(pendingShell.values()).then(missingShell).then((files) => !files.length, () => false)
     .then((ready) => event.ports[0].postMessage(ready)));
 });
 
@@ -109,14 +115,18 @@ async function loadEntry(request) {
   }
 }
 
-async function navigate(request, key) {
-  const previous = pendingEntry;
-  const missing = await missingShell().catch(() => null);
+function cachedEntry(key, missing) {
   // A missing stylesheet still allows access to the timer and local backups.
   if (missing?.every((file) => file.endsWith(".css"))) {
-    const cached = await caches.match(key, { cacheName }).catch(() => undefined);
-    if (cached) return { response: cached };
+    return caches.match(key, { cacheName }).catch(() => undefined);
   }
+}
+
+async function navigate(request, key) {
+  const previous = new Map(pendingShell);
+  const missing = await missingShell().catch(() => null);
+  const cached = await cachedEntry(key, missing);
+  if (cached) return { response: cached };
   // The network may already serve a newer release than this worker.
   const { response, bytes } = await loadEntry(request);
   if (bytes && !response.redirected && missing?.includes("index.html")) {
@@ -127,32 +137,37 @@ async function navigate(request, key) {
   // A second, now offline, navigation can arrive before the first one's
   // verified write finishes. Never delay a healthy network response or wait
   // for optional assets, and keep the retry page available if storage hangs.
-  if (response.status === 503 && previous &&
-      missing?.every((file) => file === "index.html" || file.endsWith(".css"))) {
+  const required = missing?.filter((file) => !file.endsWith(".css"));
+  if (response.status === 503 && required?.length && required.every((file) => previous.has(file))) {
     let timeout;
-    const cached = await Promise.race([
-      previous.then((cache) => cache?.match(key)).catch(() => undefined),
+    const recovered = await Promise.race([
+      Promise.all(required.map((file) => previous.get(file))).then(missingShell)
+        .then((files) => cachedEntry(key, files)).catch(() => undefined),
       new Promise((resolve) => { timeout = setTimeout(resolve, 2500); }),
     ]);
     clearTimeout(timeout);
-    if (cached) return { response: cached };
+    if (recovered) return { response: recovered };
   }
   return { response };
 }
 
 async function serve(request, key) {
   const cached = await caches.match(key, { cacheName }).catch(() => undefined);
-  if (cached) return cached;
-  // Repair an evicted asset without delaying the cached entry page.
+  if (cached) return { response: cached };
   const file = assets.get(key);
-  if (file && request.mode !== "navigate") {
-    const response = await fetch(reload(file));
-    if (response.ok) {
-      await caches.open(cacheName).then((cache) => cache.put(key, response.clone())).catch(() => {});
-    }
-    return response;
-  }
-  return fetch(request);
+  if (!file || request.mode === "navigate") return { response: await fetch(request) };
+  // The integrity-checked script can start the timer while its copy is
+  // still being written. Clone before the browser consumes the response.
+  const response = await fetch(reload(file));
+  if (!response.ok) return { response };
+  const copy = response.clone();
+  const write = caches.open(cacheName).then((cache) => cache.put(key, copy)).catch(() => {});
+  return { response, repair: trackRepair(file, write) };
+}
+
+function respond(event, result) {
+  event.respondWith(result.then(({ response }) => response));
+  event.waitUntil(result.then(({ repair }) => repair).catch(() => {}));
 }
 
 self.addEventListener("fetch", (event) => {
@@ -164,12 +179,10 @@ self.addEventListener("fetch", (event) => {
     url.hash = "";
     if (url.href === scope) url.pathname += "index.html";
     if (url.href === absolute("index.html")) {
-      const navigation = navigate(request, url.href);
-      event.respondWith(navigation.then(({ response }) => response));
-      event.waitUntil(navigation.then(({ repair }) => repair).catch(() => {}));
+      respond(event, navigate(request, url.href));
       return;
     }
   }
   if (!assets.has(url.href)) return;
-  event.respondWith(serve(request, url.href));
+  respond(event, serve(request, url.href));
 });

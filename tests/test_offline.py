@@ -457,6 +457,52 @@ class OfflineTest(unittest.TestCase):
         expect(self.page.get_by_role("timer")).to_have_text("01:00")
         self.check_offline_status(True)
 
+    def test_a_pending_script_cache_write_does_not_block_the_online_timer(self):
+        worker = "/pomodoro/sw.js"
+        self.site.files[worker] = b"""
+            let releaseScript;
+            const write = Cache.prototype.put;
+            Cache.prototype.put = async function(key, response) {
+                if (typeof key === 'string' && key.endsWith('.js')) {
+                    await new Promise(resolve => { releaseScript = resolve; });
+                }
+                return write.call(this, key, response);
+            };
+            self.addEventListener('message', event => {
+                if (event.data === 'writing') event.ports[0].postMessage(!!releaseScript);
+            });
+            self.addEventListener('fetch', event => {
+                if (event.request.mode === 'navigate' && releaseScript) setTimeout(releaseScript, 300);
+            });
+        """ + self.site.files[worker]
+        self.start_second_round()
+        self.page.clock.fast_forward(1_000)
+        self.page.get_by_role("button", name="暂停").click()
+        saved = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
+        script = self.page.locator("script[src]").evaluate("script => script.src")
+        self.assertTrue(self.page.evaluate("""async url => {
+            const name = (await caches.keys()).find(s => s.startsWith('pomodoro:' + location.href));
+            return (await caches.open(name)).delete(url);
+        }""", script))
+        other = self.context.new_page()
+        other.goto(self.base, wait_until="commit", timeout=5000)
+        self.wait_for_async_check(self.page, """() => new Promise(resolve => {
+            const {port1, port2} = new MessageChannel();
+            port1.onmessage = e => { port1.close(); resolve(e.data); };
+            navigator.serviceWorker.controller.postMessage('writing', [port2]);
+        })""")
+        expect(other.get_by_role("timer")).to_have_text("24:59", timeout=3000)
+        expect(other.get_by_role("status")).to_have_text("专注已暂停")
+        self.assertFalse(self.page.evaluate("url => caches.match(url).then(r => !!r)", script))
+        # Go offline before the write completes. The second navigation can
+        # wait for the verified script without holding up the first one.
+        self.stop_site()
+        other.reload(timeout=5000)
+        expect(other.get_by_role("timer")).to_have_text("24:59")
+        expect(other.get_by_text("今日专注 1 轮 · 25 分钟", exact=True)).to_be_visible()
+        self.assertEqual(other.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+        self.assertTrue(other.evaluate("url => caches.match(url).then(r => !!r)", script))
+
     def test_slow_stylesheet_allows_resume_and_applies_when_ready(self):
         self.load()
         self.page.get_by_role("button", name="开始", exact=True).click()
