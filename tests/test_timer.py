@@ -659,7 +659,10 @@ class TimerTest(BrowserTest):
     def test_waiting_window_rechecks_a_missed_handoff_without_another_focus_event(self):
         self.check_reminder_handoff(miss_storage=True)
 
-    def check_reminder_handoff(self, third=False, miss_storage=False):
+    def test_waiting_window_can_announce_when_the_released_ticket_no_longer_fits(self):
+        self.check_reminder_handoff(quota=True)
+
+    def check_reminder_handoff(self, third=False, miss_storage=False, quota=False):
         self.hold_notice_database()
         self.hold_notice_database(retry=True)
         self.click("开始")
@@ -691,8 +694,24 @@ class TimerTest(BrowserTest):
         else:
             self.clock.run_for(690)
         self.assertEqual(self.page.evaluate("notices"), [])
+        if quota:
+            # The database upgrade is still queued. The short receipt fits
+            # after the other tab leaves, but a new nomination does not.
+            self.page.evaluate("""() => {
+                const put = Storage.prototype.setItem;
+                window.denied = 0;
+                Storage.prototype.setItem = function(k, v) {
+                    if (k === 'pomodoro:announced:pending' && v.includes('/')) {
+                        denied++;
+                        throw new DOMException('full', 'QuotaExceededError');
+                    }
+                    put.call(this, k, v);
+                };
+            }""")
         pages[-1].evaluate("attend(false, false)")
         self.clock.run_for(1_790)
+        if quota:
+            self.assertGreater(self.page.evaluate("denied"), 0)
         expect(self.page.locator('[aria-live=polite]').filter(has_text="专注已完成")).to_have_count(1)
         self.clock.run_for(12_000)
         self.page.evaluate("releaseNoticeRetry(); releaseNotice()")

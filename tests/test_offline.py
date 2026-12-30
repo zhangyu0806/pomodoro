@@ -703,6 +703,138 @@ class OfflineTest(unittest.TestCase):
         self.page.reload()
         expect(self.page.get_by_role("status")).to_have_text("专注中")
 
+    def empty_named_cache(self):
+        # WebKit can keep the cache name but lose all its entries when
+        # restarting a worker. Deleting the entire cache is a different case.
+        self.assertTrue(self.page.evaluate("""async () => {
+            const name = (await caches.keys()).find(key => key.startsWith('pomodoro:' + location.href));
+            const cache = await caches.open(name);
+            const keys = await cache.keys();
+            await Promise.all(keys.map(key => cache.delete(key)));
+            return keys.length >= 3 && await caches.has(name) && !(await cache.keys()).length;
+        }"""))
+
+    def test_empty_named_cache_recovers_offline_pause_and_statistics(self):
+        self.start_second_round()
+        self.page.clock.fast_forward(1000)
+        self.page.get_by_role("button", name="暂停").click()
+        saved = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
+        self.empty_named_cache()
+        self.stop_site()
+        self.page.close()
+        other = self.context.new_page()
+        other.goto(self.base + "index.html?reopen=1", timeout=5000)
+        for attempt in range(2):
+            if attempt:
+                other.reload(timeout=5000)
+            expect(other.get_by_role("status")).to_have_text("专注已暂停")
+            expect(other).to_have_title("24:59 专注已暂停 · 番茄钟")
+            expect(other.get_by_text("今日专注 1 轮 · 25 分钟", exact=True)).to_be_visible()
+            expect(other.locator("main")).to_have_css("display", "flex")
+            self.assertEqual(other.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+        other.get_by_role("button", name="继续").click()
+        expect(other.get_by_role("status")).to_have_text("专注中")
+
+    def test_two_offline_windows_share_an_incomplete_shell_recovery(self):
+        worker = "/pomodoro/sw.js"
+        self.site.files[worker] = b"""
+            let resume;
+            const put = Cache.prototype.put;
+            Cache.prototype.put = async function(key, response) {
+                if (key === absolute("index.html")) await new Promise(resolve => { resume = resolve; });
+                return put.call(this, key, response);
+            };
+            self.addEventListener("fetch", event => {
+                if (event.request.mode === "navigate" && resume) setTimeout(resume, 100);
+            });
+        """ + self.site.files[worker]
+        self.load()
+        self.page.get_by_role("slider", name="专注时长").press("Home")
+        self.empty_named_cache()
+        first, second = self.context.new_page(), self.context.new_page()
+        self.stop_site()
+        first.evaluate("url => location.assign(url)", self.base)
+        self.wait_for_async_check(self.page, """async () => !!await caches.match(
+            document.querySelector('script[src]').src)""")
+        second.goto(self.base, timeout=5000)
+        for page in (first, second):
+            expect(page.get_by_role("timer")).to_have_text("01:00")
+
+    def test_damaged_offline_copy_never_repopulates_an_empty_cache(self):
+        self.load()
+        self.page.get_by_role("slider", name="专注时长").press("Home")
+        self.page.evaluate("""() => new Promise((resolve, reject) => {
+            const open = indexedDB.open('pomodoro:' + location.href + ':offline', 1);
+            open.onerror = () => reject(open.error);
+            open.onsuccess = () => {
+                const db = open.result;
+                const tx = db.transaction('shell', 'readwrite');
+                const store = tx.objectStore('shell');
+                const read = store.get('active');
+                read.onsuccess = () => {
+                    new Uint8Array(read.result.files[0].bytes)[0] ^= 1;
+                    store.put(read.result, 'active');
+                };
+                tx.oncomplete = () => resolve();
+                tx.onabort = () => reject(tx.error);
+                db.close();
+            };
+        })""")
+        self.empty_named_cache()
+        self.site.disconnected = True
+        self.page.reload()
+        expect(self.page.get_by_role("heading")).to_have_text("请联网重试")
+        self.assertFalse(self.page.evaluate("caches.match('index.html').then(r => !!r)"))
+        self.site.disconnected = False
+        self.page.get_by_role("link", name="重新加载").click()
+        expect(self.page.get_by_role("timer")).to_have_text("01:00")
+
+    def test_unresponsive_offline_database_does_not_block_install_or_retry(self):
+        worker = "/pomodoro/sw.js"
+        self.site.files[worker] = b"indexedDB.open = () => ({});\n" + self.site.files[worker]
+        self.load()
+        self.check_offline_status(True)
+        self.empty_named_cache()
+        self.stop_site()
+        self.page.reload(timeout=3000)
+        expect(self.page.get_by_role("link", name="重新加载")).to_be_visible()
+
+    def test_slow_database_open_can_finish_after_activation(self):
+        worker = "/pomodoro/sw.js"
+        self.site.files[worker] = b"""
+            const open = indexedDB.open.bind(indexedDB);
+            let release;
+            const held = new Promise(resolve => { release = resolve; });
+            const stored = new Promise(resolve => {
+                indexedDB.open = (...args) => {
+                    indexedDB.open = open;
+                    const request = open(...args);
+                    request.addEventListener('success', () => {
+                        const finish = request.onsuccess;
+                        request.onsuccess = null;
+                        held.then(() => { finish.call(request); resolve(); });
+                    });
+                    return request;
+                };
+            });
+            self.addEventListener('message', event => {
+                if (event.data !== 'release') return;
+                release();
+                event.waitUntil(stored.then(() => event.ports[0].postMessage(true)));
+            });
+        """ + self.site.files[worker]
+        self.load()
+        self.page.evaluate("""() => {
+            const channel = new MessageChannel();
+            channel.port1.onmessage = () => { window.released = true; };
+            navigator.serviceWorker.controller.postMessage('release', [channel.port2]);
+        }""")
+        self.page.wait_for_function("window.released")
+        self.empty_named_cache()
+        self.site.disconnected = True
+        self.page.reload()
+        expect(self.page.get_by_role("timer")).to_have_text("25:00")
+
     def remove_cached_script(self):
         script = self.page.evaluate("""async () => {
             const name = (await caches.keys()).find(s => s.startsWith('pomodoro:' + location.href));

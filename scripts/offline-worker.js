@@ -90,10 +90,80 @@ function repairEntry(key, response, bytes, empty) {
 
 self.addEventListener("install", (event) => event.waitUntil(install()));
 
+// WebKit can lose every entry on worker restart while retaining the cache
+// name. Keep a single copy of the active shell, never any user records.
+function shellRecord(value, worker) {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(prefix + "offline", 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("shell");
+    request.onblocked = request.onerror = reject;
+    request.onsuccess = () => {
+      const db = request.result;
+      try {
+        if (worker?.state === "redundant") return resolve();
+        const tx = db.transaction("shell", value ? "readwrite" : "readonly");
+        const store = tx.objectStore("shell");
+        const operation = value ? store.put(value, "active") : store.get("active");
+        tx.oncomplete = () => resolve(operation.result);
+        tx.onabort = reject;
+      } catch (error) {
+        reject(error);
+      } finally {
+        db.close();
+      }
+    };
+  });
+}
+
+function shellHeaders(headers) {
+  return [...headers].filter(([key]) =>
+    /^(content-type|content-security-policy|cross-origin-.*-policy|permissions-policy|referrer-policy|x-frame-options)$/i.test(key));
+}
+
+async function saveShell() {
+  const worker = self.registration.active;
+  const cache = await caches.open(cacheName);
+  const files = await Promise.all(build.shell.map(async (file) => {
+    const response = await cache.match(absolute(file));
+    // Store decoded bytes, retaining the original document's policy headers.
+    return { bytes: await response.arrayBuffer(), headers: shellHeaders(response.headers) };
+  }));
+  await shellRecord({ version: build.version, files }, worker);
+}
+
+async function readBackup() {
+  if (await caches.has(cacheName)) return shellRecord();
+}
+
+let restoring;
+async function restoreEmptyShell(backup) {
+  const copy = await backup;
+  if (copy?.version !== build.version || copy.files.length !== build.shell.length) return;
+  // Never resurrect a deleted cache or replace a partially cached upgrade.
+  if (!await caches.has(cacheName)) return;
+  const cache = await caches.open(cacheName);
+  const responses = await Promise.all(build.shell.map(async (file, index) => {
+    const { bytes, headers } = copy.files[index];
+    const response = new Response(bytes, { headers: shellHeaders(headers) });
+    if (!usableResponse(file, response) || !await matchesBuild(file, bytes)) throw new TypeError("Invalid shell");
+    return response;
+  }));
+  if ((await cache.keys()).length || clearing || pendingShell.size) return readEntry();
+  // Like an online repair, replace an empty cache that may discard writes.
+  clearing = caches.delete(cacheName).finally(() => { clearing = undefined; });
+  if (!await clearing) return;
+  const fresh = await openForRepair();
+  await Promise.all(build.shell.map((file, index) => fresh.put(absolute(file), responses[index])));
+  return readEntry();
+}
+
 async function activate() {
   const keys = await caches.keys();
   await Promise.all(keys.filter((key) => key.startsWith(prefix) && key !== cacheName)
     .map((key) => caches.delete(key)));
+  // Write only on activation. Bound how long we delay clients, but allow
+  // a slow first database open to finish while this version is still active.
+  await boundedRead(saveShell(), 500).catch(() => {});
   await self.clients.claim();
 }
 
@@ -194,12 +264,24 @@ function isEmptyShell(html) {
     .trim();
 }
 
-async function loadEntry(request) {
+async function loadEntry(request, backup) {
   // The page's loading hint cannot run before the server sends a document.
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 8000);
   try {
-    const response = await fetch(request, { signal: controller.signal });
+    const download = fetch(request, { signal: controller.signal });
+    // A disconnected origin can spend several seconds establishing TCP.
+    // With an empty named cache, prefer the local copy or a retry if both
+    // stores have stalled. Keep the normal body deadline once headers arrive.
+    let response = backup ? await boundedRead(download, 1800) : await download;
+    if (!response) {
+      const copy = await backup;
+      if (copy === null || copy?.version === build.version) {
+        controller.abort();
+        return { response: recoveryPage(), offline: true };
+      }
+      response = await download;
+    }
     if (response.type === "opaqueredirect") return { response };
     if (response.status !== 200 || !usableResponse("index.html", response)) return { response: recoveryPage(true) };
     // Once a partial head is handed to the browser there may be no body to
@@ -210,7 +292,7 @@ async function loadEntry(request) {
     if (!/<\/(body|html)\s*>/i.test(html) || isEmptyShell(html)) return { response: recoveryPage(true) };
     return { response, bytes };
   } catch {
-    return { response: recoveryPage(controller.signal.aborted) };
+    return { response: recoveryPage(controller.signal.aborted), offline: !controller.signal.aborted };
   } finally {
     clearTimeout(timeout);
   }
@@ -225,8 +307,12 @@ async function readEntry() {
 
 async function navigate(request, key, previous, snapshot) {
   const { missing = [], empty } = snapshot ?? {};
+  // Read in parallel with the network. A blocked database must not add a
+  // second timeout to a connection failure, or delay a healthy new version.
+  const running = restoring;
+  const backup = empty && !running ? boundedRead(readBackup(), 500).catch(() => undefined) : null;
   // The network may already serve a newer release than this worker.
-  const { response, bytes } = await loadEntry(request);
+  const { response, bytes, offline } = await loadEntry(request, backup);
   if (bytes && !response.redirected && (!snapshot || missing.includes("index.html"))) {
     return { response, repair: repairEntry(key, response.clone(), bytes, empty) };
   }
@@ -237,6 +323,16 @@ async function navigate(request, key, previous, snapshot) {
     const repairs = Promise.all(missing.map((file) => previous.get(file))).then(readEntry);
     const recovered = await boundedRead(repairs, 2500).catch(() => undefined);
     if (recovered?.response) return recovered;
+  }
+  if (offline && (empty || running || restoring)) {
+    // A second tab may see only the first few writes. Share the repair but
+    // give each navigation its own consumable response body.
+    if (!running && !restoring) {
+      restoring = boundedRead(restoreEmptyShell(backup)).catch(() => undefined)
+        .finally(() => { restoring = undefined; });
+    }
+    const recovered = await (running || restoring);
+    if (recovered?.response) return { response: recovered.response.clone() };
   }
   return { response };
 }

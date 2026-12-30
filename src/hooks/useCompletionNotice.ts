@@ -70,11 +70,12 @@ function claimWhileVisible(
     if (current === id) return cancel();
     if (current?.startsWith(prefix)) contenders.add(current);
     nominated = current === ticket || writeStorage(PENDING, ticket);
-    if (standby && nominated) {
+    if (standby && (nominated || current === "")) {
       // Other waiting pages can wake on the same release. Let their writes
-      // settle before checking which foreground window got the ticket.
+      // settle. If a new nomination no longer fits, give another window
+      // the same grace period as the no-ticket fallback below.
       window.clearTimeout(timeout);
-      timeout = window.setTimeout(recheck, 80);
+      timeout = window.setTimeout(recheck, nominated ? 80 : 600);
     }
   }
   function leave() {
@@ -97,7 +98,9 @@ function claimWhileVisible(
     if (!ready()) return finish(false);
     if (ownsSlot()) return deliver();
     if (readStorage(ANNOUNCED) === id) return cancel();
-    if (readStorage(PENDING) === "") return reclaim();
+    // A released ticket can be too large to write back at quota. If the
+    // slot stayed vacant, the shorter receipt can still prevent a replay.
+    if (readStorage(PENDING) === "") return nominated ? reclaim() : deliver();
     // A later nominee can leave just after this check, or close without
     // releasing its ticket. Give it one more chance before a final election.
     if (retried) return;
