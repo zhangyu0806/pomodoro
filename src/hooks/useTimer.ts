@@ -68,7 +68,10 @@ function progressKey(timer: Timer) {
   return JSON.stringify([timer.durationMs, timer.remainingMs, timer.daily, timer.history]);
 }
 
-function reconcileRound(previous: string | null, edit: PendingSave | null, latest: Session, now: number, runId?: string) {
+function reconcileRound(
+  previous: string | null, edit: PendingSave | null, latest: Session,
+  update: (timer: Timer) => Timer, runId?: string,
+) {
   if (!previous || !edit) return null;
   const pending = edit.value;
   const local = rawSession(pending);
@@ -83,13 +86,14 @@ function reconcileRound(previous: string | null, edit: PendingSave | null, lates
   const before = base.timer;
   const current = latest.timer;
   const edited = MODES.some(mode => local.durations[mode] !== base.durations[mode]);
-  // The last shared run can expire while this window cannot even read it.
-  // Compare the two results at the same instant, whether the other window
-  // already saved the completion or closed after changing a setting.
-  if (before.deadline !== null && before.runId && prior.completedRun === before.runId) {
-    const completed = advance(current, now);
-    if (completed.completedRun !== before.runId || prior.mode !== completed.mode ||
-        prior.rounds !== completed.rounds || progressKey(prior) !== progressKey(completed)) return null;
+  // Either window can wake first. A saved completion can arrive before
+  // our last tick, or our local result can meet an overdue shared save.
+  // Compare both results before merging settings for that specific run.
+  const localResult = current.completedRun ? update(prior) : prior;
+  if (before.deadline !== null && before.runId && localResult.completedRun === before.runId) {
+    const completed = update(current);
+    if (completed.completedRun !== before.runId || localResult.mode !== completed.mode ||
+        localResult.rounds !== completed.rounds || progressKey(localResult) !== progressKey(completed)) return null;
     return mergeDurations(base, local, { ...latest, timer: completed });
   }
   if (current.deadline === null) {
@@ -118,7 +122,7 @@ function reconcileRound(previous: string | null, edit: PendingSave | null, lates
       JSON.stringify(prior.history) !== JSON.stringify(current.history)) return null;
   const timer = pause ? {
     ...current, remainingMs: prior.remainingMs, deadline: null, observedAt: undefined, recoveredFrom: undefined, paused: true,
-  } : advance(current, now);
+  } : update(current);
   return mergeDurations(base, local, { ...latest, timer });
 }
 
@@ -228,7 +232,7 @@ export function useTimer() {
       // Compare the saved round before catching up. A settings edit can be
       // older than the deadline without any other tab having credited it.
       const latest = readSession(raw, readStorage(CHECKPOINT), clock.correct);
-      const merged = reconcileRound(stored.current, edit, latest, clock.now, runId);
+      const merged = reconcileRound(stored.current, edit, latest, clock.update, runId);
       received = merged?.session ?? settle(latest);
       // Sync the browser's save, but keep a displaced local edit available
       // for manual export in this tab. Never resurrect cleared storage.

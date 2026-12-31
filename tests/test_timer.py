@@ -3926,6 +3926,84 @@ class TimerTest(BrowserTest):
         other.get_by_role("button", name="开始", exact=True).click()
         self.check_displaced_pause(other)
 
+    def finish_before_local_tick(self, conflict=False, restart=False):
+        self.clock.set_system_time(datetime(2026, 12, 31, 15, 59, tzinfo=timezone.utc))
+        other, deadline = self.delay_unsaved_edit()
+        saved = "JSON.parse(localStorage.getItem('pomodoro:v1'))"
+        run = other.evaluate(saved)["timer"]["runId"]
+        self.page.get_by_role("slider", name="短休时长").press("ArrowRight")
+        if conflict:
+            self.page.get_by_role("slider", name="专注时长").press("ArrowRight")
+            other.get_by_role("slider", name="短休时长").press("End")
+        other.get_by_role("slider", name="长休时长").press("ArrowRight")
+        if restart:
+            other.get_by_role("button", name="重置", exact=True).click()
+            self.rewind_clock(12.789)
+            other.get_by_role("button", name="开始", exact=True).click()
+            self.assertEqual(other.evaluate(saved)["timer"]["deadline"], deadline)
+        # Wake the other window first. The edited tab has missed both its
+        # final timer callback and the other window's storage events.
+        self.clock.set_system_time(datetime.fromtimestamp(deadline / 1000 + 3, timezone.utc))
+        other.evaluate("window.dispatchEvent(new Event('focus'))")
+        completed = other.evaluate(saved)
+        self.assertEqual(completed["completedRun"] == run, not restart)
+        expect(self.page.get_by_role("status")).to_have_text("专注中")
+        self.page.evaluate("window.delayed = false; restoreWrites()")
+        self.check_today(1, 1)
+        self.page.locator("summary").click()
+        shared = self.page.evaluate(saved)
+        self.assertEqual(shared["timer"], completed["timer"])
+        self.assertEqual(shared["completedRun"], completed["completedRun"])
+        return shared["durations"]
+
+    def test_shared_completion_merges_settings_before_the_local_tick(self):
+        self.assertEqual(self.finish_before_local_tick(), {"focus": 1, "short": 6, "long": 16})
+        expect(self.page.get_by_role("button", name="导出未保存进度")).to_have_count(0)
+        self.page.reload()
+        self.check_today(1, 1)
+        self.click("开始短休")
+        self.check("06:00", 1)
+
+    def test_shared_completion_keeps_independent_edit_and_exports_a_conflict(self):
+        self.assertEqual(self.finish_before_local_tick(conflict=True), {"focus": 2, "short": 60, "long": 16})
+        local = self.exported_session("导出未保存进度")
+        self.assertEqual(local["durations"], {"focus": 2, "short": 6, "long": 15})
+        self.assertEqual(local["timer"], self.exported_session("导出备份")["timer"])
+
+    def test_identical_completion_of_a_new_run_keeps_old_edit_separate(self):
+        self.assertEqual(self.finish_before_local_tick(restart=True), {"focus": 1, "short": 5, "long": 16})
+        self.assertEqual(self.exported_session("导出未保存进度")["durations"]["short"], 6)
+
+    def test_setting_survives_missed_tick_after_the_deadline_moves_before_midnight(self):
+        self.clock.set_system_time(datetime(2026, 12, 31, 15, 59, tzinfo=timezone.utc))
+        self.prepare_delayed_events()
+        self.page.evaluate("""() => {
+            const schedule = window.setTimeout;
+            window.setTimeout = (fn, ms, ...args) => schedule.call(window, (...params) => {
+                if (!window.delayed) fn(...params);
+            }, ms, ...args);
+        }""")
+        self.click("开始")
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        self.clock.fast_forward(12_789)
+        self.block_timer_writes()
+        self.page.get_by_role("slider", name="短休时长").press("ArrowRight")
+        self.page.evaluate("window.delayed = true")
+        other.get_by_role("slider", name="长休时长").press("ArrowRight")
+        self.rewind_clock()
+        other.evaluate("window.dispatchEvent(new Event('focus'))")
+        self.clock.fast_forward(47_500)
+        expect(other.get_by_role("status")).to_have_text("专注已完成")
+        expect(self.page.get_by_role("status")).to_have_text("专注中")
+        self.page.evaluate("window.delayed = false; restoreWrites()")
+        result = self.page.evaluate("JSON.parse(localStorage.getItem('pomodoro:v1'))")
+        self.assertEqual(result["durations"], {"focus": 1, "short": 6, "long": 16})
+        self.assertEqual(result["timer"]["daily"], {"day": "2026-12-31", "rounds": 1, "minutes": 1})
+        self.page.reload()
+        self.click("开始短休")
+        self.check("06:00", 1)
+
     def retry_local_completion(self, edit):
         other, _ = self.delay_unsaved_edit()
         saved = "JSON.parse(localStorage.getItem('pomodoro:v1'))"
