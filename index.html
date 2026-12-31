@@ -45,7 +45,11 @@
     const showPage = () => page.style.removeProperty("visibility");
     if (page.hasAttribute("data-deferred-styles")) {
       if (retry.hidden) page.style.visibility = "hidden";
+      // A working clock must remain usable even if every local style
+      // copy is gone and the stylesheet request never finishes.
+      const styleWait = setTimeout(showPage, 2000);
       function applyStyles(link) {
+        clearTimeout(styleWait);
         link.media = "all";
         showPage();
       }

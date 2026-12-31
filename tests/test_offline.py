@@ -667,7 +667,25 @@ class OfflineTest(unittest.TestCase):
         expect(other.locator("main")).to_have_css("display", "flex")
 
     def test_slow_stylesheet_allows_resume_and_applies_when_ready(self):
+        self.check_slow_stylesheet()
+
+    def test_slow_stylesheet_can_display_a_verified_copy_before_the_server_recovers(self):
+        self.check_slow_stylesheet(use_copy=True)
+
+    def test_slow_stylesheet_without_a_local_copy_does_not_hide_the_timer(self):
+        self.check_slow_stylesheet(remove_copy=True)
+
+    def remove_offline_copy(self):
+        self.page.evaluate("""() => new Promise((resolve, reject) => {
+            const request = indexedDB.deleteDatabase('pomodoro:' + location.href + ':offline');
+            request.onsuccess = () => resolve();
+            request.onerror = request.onblocked = reject;
+        })""")
+
+    def check_slow_stylesheet(self, use_copy=False, remove_copy=False):
         self.load()
+        if remove_copy:
+            self.remove_offline_copy()
         self.page.get_by_role("button", name="开始", exact=True).click()
         self.page.get_by_role("button", name="暂停").click()
         self.site.slow_style = self.page.evaluate("""async () => {
@@ -684,6 +702,13 @@ class OfflineTest(unittest.TestCase):
         other.goto(self.base, wait_until="commit")
         self.assertTrue(self.site.style_requested.wait(timeout=5))
         expect(other.get_by_role("timer")).to_be_hidden()
+        if use_copy:
+            other.wait_for_load_state("load", timeout=3000)
+            expect(other.locator("main")).to_have_css("display", "flex")
+            self.check_offline_status(False)
+        if remove_copy:
+            expect(other.get_by_role("timer")).to_be_visible(timeout=3000)
+            self.assertTrue(other.evaluate("!document.querySelector('link[rel=stylesheet]').sheet"))
         other.get_by_role("button", name="继续", exact=True).click(timeout=12_000)
         expect(other.get_by_role("status")).to_have_text("专注中")
         self.assertFalse(self.site.style_ready.is_set())
@@ -691,6 +716,10 @@ class OfflineTest(unittest.TestCase):
         other.wait_for_load_state("load", timeout=5000)
         expect(other.locator("main")).to_have_css("display", "flex")
         self.assertEqual(self.site.requests.count(self.site.slow_style), 1)
+        if use_copy:
+            self.wait_for_async_check(other, """async () =>
+                !!await caches.match(document.querySelector('link[rel=stylesheet]').href)""")
+            self.check_offline_status(True)
         self.stop_site()
         other.reload()
         expect(other.get_by_role("status")).to_have_text("专注中")
@@ -1380,6 +1409,108 @@ class OfflineTest(unittest.TestCase):
         script = next(name for name in self.site.files if "/assets/" in name and name.endswith(".js"))
         self.site.files[script] = self.site.files["/pomodoro/index.html"]
         self.check_rejected_upgrade()
+
+    def test_first_navigation_finishes_a_missed_upgrade_before_an_offline_restart(self):
+        self.check_upgrade_copy()
+
+    def test_missed_upgrade_can_create_the_first_offline_copy(self):
+        self.check_upgrade_copy(remove_copy=True)
+
+    def test_missed_upgrade_can_display_the_same_style_while_repairing_a_damaged_copy(self):
+        self.check_upgrade_copy(damage="active_style")
+
+    def test_upgrade_damaged_while_waiting_keeps_previous_copy_until_repaired(self):
+        self.check_upgrade_copy(damage="waiting_style")
+
+    def test_repaired_upgrade_script_survives_cache_loss_during_a_second_outage(self):
+        self.check_upgrade_copy(damage="waiting_script")
+
+    def check_upgrade_copy(self, remove_copy=False, damage=None):
+        self.start_second_round()
+        self.page.clock.fast_forward(1000)
+        self.page.get_by_role("button", name="暂停").click()
+        saved = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
+        if remove_copy:
+            self.remove_offline_copy()
+        self.publish_next_build()
+        if damage in (None, "active_style"):
+            worker = "/pomodoro/sw.js"
+            # A long-waiting Firefox worker can take control without running
+            # the application's activation handler. Keep both real caches.
+            self.site.files[worker] = (b"self.addEventListener('activate', e => e.stopImmediatePropagation());\n"
+                                       + self.site.files[worker])
+        self.page.evaluate("navigator.serviceWorker.ready.then(r => r.update()).then(() => true)")
+        observer = self.context.new_page()
+        observer.goto(self.origin + "/other/")
+        self.wait_for_async_check(observer, """async () => {
+            const reg = await navigator.serviceWorker.getRegistration('/pomodoro/');
+            return reg?.waiting?.state === 'installed';
+        }""")
+
+        def damage_style():
+            self.site.slow_style = observer.evaluate("""async () => {
+                const cache = await caches.open((await caches.keys()).find(k => k.endsWith(':next')));
+                const css = (await cache.keys()).find(key => key.url.endsWith('.css'));
+                await cache.put(css, new Response('damaged', {headers: {'Content-Type': 'text/css'}}));
+                return new URL(css.url).pathname;
+            }""")
+            self.site.style_requested = Event()
+            self.site.style_ready = Event()
+            self.addCleanup(self.site.style_ready.set)
+
+        if damage == "waiting_style":
+            damage_style()
+        if damage == "waiting_script":
+            self.assertTrue(observer.evaluate("""async () => {
+                const cache = await caches.open((await caches.keys()).find(k => k.endsWith(':next')));
+                return cache.delete((await cache.keys()).find(key => key.url.endsWith('.js')));
+            }"""))
+            self.site.home_failure = 503
+        self.page.close()
+        self.page = observer
+        self.wait_for_async_check(observer, """async () => {
+            const reg = await navigator.serviceWorker.getRegistration('/pomodoro/');
+            return !reg.waiting && reg.active?.state === 'activated';
+        }""", timeout=30)
+        self.assertEqual(observer.evaluate("caches.keys().then(keys => keys.length)"), 2)
+        if damage == "active_style":
+            damage_style()
+        if not damage:
+            self.stop_site()
+        observer.goto(self.base, timeout=3000)
+        if damage == "waiting_script":
+            expect(observer.get_by_role("heading", name="服务暂时不可用")).to_be_visible()
+            self.assertEqual(observer.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+            self.site.home_failure = None
+            observer.get_by_role("link", name="重新加载").click()
+        expect(observer.locator("#next-build")).to_have_text("Updated")
+        expect(observer.get_by_role("timer")).to_have_text("24:59")
+        if damage in ("active_style", "waiting_style"):
+            self.assertTrue(self.site.style_requested.wait(timeout=5))
+            expect(observer.locator("main")).to_have_css("display", "flex")
+            self.check_offline_status(False)
+            self.assertEqual(observer.evaluate("caches.keys().then(keys => keys.length)"), 2)
+            self.assertEqual(observer.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+            self.site.style_ready.set()
+            self.wait_for_async_check(observer, """async () => {
+                const cache = await caches.open((await caches.keys()).find(k => k.endsWith(':next')));
+                const css = await cache.match(document.querySelector('link[rel=stylesheet]').href);
+                return (await css.text()) !== 'damaged';
+            }""")
+            self.check_offline_status(True)
+            self.stop_site()
+        self.wait_for_async_check(observer, """async () => {
+            const keys = await caches.keys();
+            return keys.length === 1 && keys[0].endsWith(':next');
+        }""")
+        self.empty_named_cache()
+        if damage == "waiting_script":
+            self.site.home_failure = 503
+        observer.reload(timeout=3000)
+        expect(observer.locator("#next-build")).to_have_text("Updated")
+        expect(observer.get_by_role("timer")).to_have_text("24:59")
+        expect(observer.get_by_text("今日专注 1 轮 · 25 分钟", exact=True)).to_be_visible()
+        self.assertEqual(observer.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
 
     def test_successful_upgrade_waits_for_old_tab_and_retains_settings(self):
         self.load()

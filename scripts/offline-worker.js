@@ -53,6 +53,8 @@ function trackRepair(file, write) {
   pendingShell.set(file, write);
   return write.finally(() => {
     if (pendingShell.get(file) === write) pendingShell.delete(file);
+    // The last repaired file may complete a previously damaged upgrade.
+    if (previousVersions.length && !pendingShell.size) return checkActivation();
   });
 }
 
@@ -120,27 +122,55 @@ function shellHeaders(headers) {
     /^(content-type|content-security-policy|cross-origin-.*-policy|permissions-policy|referrer-policy|x-frame-options)$/i.test(key));
 }
 
-async function saveShell() {
-  const worker = self.registration.active;
-  const cache = await caches.open(cacheName);
-  const files = await Promise.all(build.shell.map(async (file) => {
-    const response = await cache.match(absolute(file));
-    // Store decoded bytes, retaining the original document's policy headers.
-    return { bytes: await response.arrayBuffer(), headers: shellHeaders(response.headers) };
-  }));
-  await shellRecord({ version: build.version, files }, worker);
+// After a long wait Firefox can serve a new build without running its
+// activation handler. Check for leftover versions on the first cold visit.
+let checkedActivation = false;
+let previousVersions = [];
+function checkActivation(activating = false) {
+  return boundedRead(finishActivation(activating), activating ? 500 : 2500).catch(() => {});
 }
 
-async function readBackup(inspection) {
-  if (!(await inspection)?.empty || !await caches.has(cacheName)) return;
+async function finishActivation(activating) {
+  const worker = self.registration.active;
+  const current = () => (activating ? worker?.state !== "redundant" : worker?.state === "activated") &&
+    !self.registration.waiting && !self.registration.installing;
+  if (!current()) return;
+  const keys = await caches.keys();
+  const previous = keys.filter(key => key.startsWith(prefix) && key !== cacheName);
+  if (!keys.includes(cacheName) || (!activating && !previous.length) || !current()) return;
+  previousVersions = previous;
+  // Files can disappear or change while an older window stays open.
+  // Check decoded bytes again before replacing the last good offline copy.
+  const cache = activating ? await caches.open(cacheName) : null;
+  const files = await Promise.all(build.shell.map(async (file) => {
+    const key = absolute(file);
+    const response = cache ? await cache.match(key) : await caches.match(key, { cacheName });
+    if (!usableResponse(file, response)) throw new TypeError("Invalid shell");
+    const bytes = await response.arrayBuffer();
+    if (!await matchesBuild(file, bytes)) throw new TypeError("Damaged shell");
+    return { bytes, headers: shellHeaders(response.headers) };
+  }));
+  // Retire only versions seen before this write, never a pending upgrade.
+  if (current() && await shellRecord({ version: build.version, files }, worker) && current()) {
+    previousVersions = [];
+    await Promise.all(previous.map(key => caches.delete(key)));
+  }
+}
+
+async function readCopy(files) {
+  if (!await caches.has(cacheName)) return;
   const copy = await shellRecord();
   if (copy?.version !== build.version || copy.files.length !== build.shell.length) return;
-  return Promise.all(build.shell.map(async (file, index) => {
-    const { bytes, headers } = copy.files[index];
+  return Promise.all(files.map(async (file) => {
+    const { bytes, headers } = copy.files[build.shell.indexOf(file)];
     const response = new Response(bytes, { headers: shellHeaders(headers) });
     if (!usableResponse(file, response) || !await matchesBuild(file, bytes)) throw new TypeError("Invalid shell");
     return response;
   }));
+}
+
+async function readBackup(inspection) {
+  if ((await inspection)?.empty) return readCopy(build.shell);
 }
 
 let restoring;
@@ -158,12 +188,9 @@ async function restoreEmptyShell(responses) {
 }
 
 async function activate() {
-  const keys = await caches.keys();
-  await Promise.all(keys.filter((key) => key.startsWith(prefix) && key !== cacheName)
-    .map((key) => caches.delete(key)));
-  // Write only on activation. Bound how long we delay clients, but allow
-  // a slow first database open to finish while this version is still active.
-  await boundedRead(saveShell(), 500).catch(() => {});
+  checkedActivation = true;
+  // Let clients start even if opening the offline database takes too long.
+  await checkActivation(true);
   await self.clients.claim();
 }
 
@@ -196,10 +223,10 @@ async function preferCache(lookup, download, pending) {
   return Promise.any([network.then(ready), fallback.then(ready)]).catch(() => network);
 }
 
-async function readCache(key) {
+async function readCache(key, name = cacheName) {
   // Access itself may throw before the browser even returns a promise.
   try {
-    const response = await caches.match(key, { cacheName });
+    const response = await caches.match(key, { cacheName: name });
     const file = assets.get(key);
     // A damaged cache can still have the right headers. Serving the same
     // broken entry on every retry would prevent even an online repair.
@@ -291,6 +318,9 @@ async function loadEntry(request, backup, late) {
       return { response: recoveryPage(), offline: true };
     }
     if (response.type === "opaqueredirect") return { response };
+    // A temporarily unavailable site can return a real HTTP response.
+    // An empty named cache may still have a verified copy of this build.
+    if (response.status >= 500) return { response: recoveryPage(true), offline: true };
     if (response.status !== 200 || !usableResponse("index.html", response)) return { response: recoveryPage(true) };
     // Once a partial head is handed to the browser there may be no body to
     // display a retry link. Keep the small entry under the same time limit
@@ -352,7 +382,18 @@ async function navigate(request, key, previous, snapshot, late) {
   return { response };
 }
 
-async function serve(request, key, file) {
+async function spareStyle(key, file) {
+  // An older tab may have saved the very same stylesheet. Require the
+  // current build's URL, bytes and MIME type, even for this temporary copy.
+  for (const name of previousVersions) {
+    const response = await readCache(key, name);
+    if (usableResponse(file, response)) return response;
+  }
+  return (await readCopy([file]))?.[0];
+}
+
+const pendingStyles = new Map();
+async function serve(request, key, file, clientId) {
   if (request.mode === "navigate") return { response: await fetch(request) };
   // WebKit can wait for the manifest before firing load. After cache loss
   // these small installation files are still part of the active worker.
@@ -360,6 +401,26 @@ async function serve(request, key, file) {
     const type = file.endsWith(".svg") ? "image/svg+xml" : "application/manifest+json";
     return { response: new Response(build.embedded[file], { headers: { "Content-Type": type } }) };
   }
+  if (!file.endsWith(".css") || !build.shell.includes(file)) return downloadAsset(key, file);
+  // WebKit requests the same sheet again when its media changes to "all".
+  // Share the temporary response only within that page, never across retries.
+  const id = clientId + ":" + file;
+  const pending = pendingStyles.get(id);
+  if (pending) return { response: pending.clone() };
+  const download = downloadAsset(key, file);
+  // A stalled stylesheet keeps the timer hidden until the page's load
+  // fallback. Use verified local bytes while the online repair continues.
+  const fresh = await boundedRead(download).catch(() => null);
+  if (fresh?.response.ok) return fresh;
+  const response = await boundedRead(spareStyle(key, file), 500).catch(() => null);
+  if (!response) return download;
+  const repair = download.then(result => result.repair);
+  pendingStyles.set(id, response.clone());
+  boundedRead(repair, 2500).catch(() => {}).finally(() => pendingStyles.delete(id));
+  return { response, repair };
+}
+
+async function downloadAsset(key, file) {
   // The integrity-checked script can start the timer while its copy is
   // still being written. Clone before the browser consumes the response.
   const response = await fetch(reload(file));
@@ -384,6 +445,10 @@ self.addEventListener("fetch", (event) => {
     url.hash = "";
     if (url.href === scope) url.pathname += "index.html";
     if (url.href === absolute("index.html")) {
+      if (!checkedActivation) {
+        checkedActivation = true;
+        event.waitUntil(checkActivation());
+      }
       const previous = new Map(pendingShell);
       respond(event, preferCache(readEntry, (snapshot, late) => navigate(request, url.href, previous, snapshot, late)));
       return;
@@ -394,5 +459,5 @@ self.addEventListener("fetch", (event) => {
   const pending = pendingShell.get(file);
   const lookup = () => readCache(url.href).then((response) =>
     usableResponse(file, response) ? { response } : undefined);
-  respond(event, preferCache(lookup, () => serve(request, url.href, file), pending));
+  respond(event, preferCache(lookup, () => serve(request, url.href, file, event.clientId), pending));
 });
