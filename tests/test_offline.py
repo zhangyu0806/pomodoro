@@ -156,6 +156,36 @@ class OfflineTest(unittest.TestCase):
             expect(self.page.get_by_role("button", name="下载单文件版")).to_have_count(0)
         self.page.locator("summary").click()
 
+    def test_open_backup_rechecks_cache_on_window_focus(self):
+        self.check_open_cache_status("focus")
+
+    def test_open_backup_rechecks_cache_on_page_restore(self):
+        self.check_open_cache_status("pageshow")
+
+    def test_open_backup_rechecks_cache_after_reconnecting(self):
+        self.check_open_cache_status("online")
+
+    def check_open_cache_status(self, event):
+        self.load()
+        self.page.get_by_role("button", name="开始", exact=True).click()
+        self.page.get_by_role("button", name="暂停", exact=True).click()
+        saved = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
+        self.page.locator("summary").click()
+        ready = self.page.get_by_text("离线缓存已就绪", exact=False)
+        download = self.page.get_by_role("button", name="下载单文件版")
+        expect(ready).to_be_visible()
+        # No visibilitychange or controllerchange accompanies this return.
+        script = self.remove_cached_script()
+        self.page.evaluate("name => window.dispatchEvent(new Event(name))", event)
+        expect(self.page.get_by_text("离线缓存尚未就绪", exact=False)).to_be_visible(timeout=3000)
+        download.focus()
+        self.assertTrue(self.page.evaluate("url => fetch(url).then(r => r.ok)", script))
+        self.wait_for_async_check(self.page, "async url => !!await caches.match(url)", script)
+        self.page.evaluate("name => window.dispatchEvent(new Event(name))", event)
+        expect(ready).to_be_visible(timeout=3000)
+        expect(download).to_be_focused()
+        self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+
     def test_install_metadata_works_offline_under_the_timer_directory(self):
         self.load()
         for rel, filename in (("manifest", "manifest.webmanifest"), ("icon", "timer.svg")):

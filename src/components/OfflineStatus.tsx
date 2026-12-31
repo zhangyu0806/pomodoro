@@ -150,15 +150,19 @@ function CacheStatus({ open }: { open: boolean }) {
       }
     }
     check();
-    workers.addEventListener("controllerchange", check);
-    document.addEventListener("visibilitychange", check);
-    window.addEventListener("offline", check);
+    // A second window can lose or repair the shared cache while this
+    // panel stays visible and the controlling worker remains unchanged.
+    const events = new AbortController();
+    const options = { signal: events.signal };
+    workers.addEventListener("controllerchange", check, options);
+    document.addEventListener("visibilitychange", check, options);
+    for (const event of ["focus", "pageshow", "online", "offline"]) {
+      window.addEventListener(event, check, options);
+    }
     return () => {
+      events.abort();
       stop();
       updates?.abort();
-      workers.removeEventListener("controllerchange", check);
-      document.removeEventListener("visibilitychange", check);
-      window.removeEventListener("offline", check);
     };
   }, [open]);
 
