@@ -62,6 +62,7 @@ function claimWhileVisible(
   let retried = false;
   let lookup: number | undefined;
   let delivered = false;
+  let replaced: string | undefined;
   const ownsSlot = () => readStorage(PENDING) === ticket;
   // Refocusing must update the nomination even while the open is pending.
   function reclaim() {
@@ -146,11 +147,15 @@ function claimWhileVisible(
     window.clearTimeout(lookup);
     signal.removeEventListener("abort", cancel);
   }
+  // When both databases held the same receipt, the slower one can safely
+  // replace it too. A different receipt might already belong to a newer round.
+  function canCatchUp(last?: string) {
+    return last === undefined || last === replaced;
+  }
   function finish(alreadyTaken: boolean, previous?: string) {
-    // A fallback can win while the other transaction is still opening.
-    // Fill an empty record without replaying or overwriting a newer round.
-    if (waiting.signal.aborted) return delivered && previous === undefined;
+    if (waiting.signal.aborted) return delivered && canCatchUp(previous);
     cancel();
+    replaced = previous;
     delivered = take(alreadyTaken);
     return delivered;
   }
@@ -213,7 +218,7 @@ function claimWhileVisible(
         // A full store can leave the main database as the only receipt.
         // Protect a reload while it is blocked, without replacing a newer
         // round that arrived after the retry lookup (or during its timeout).
-        claim(RETRY, id, (_, last) => last === retryReceipt);
+        claim(RETRY, id, (_, last) => retryReceipt === undefined ? canCatchUp(last) : last === retryReceipt);
       }
       return save;
     });

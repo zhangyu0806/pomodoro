@@ -1189,7 +1189,13 @@ class TimerTest(BrowserTest):
     def test_reload_during_a_primary_stall_recognizes_the_latest_notice(self):
         self.check_primary_receipt(reload=True)
 
-    def check_primary_receipt(self, reload):
+    def test_retry_database_catches_up_before_a_primary_stall(self):
+        self.check_alternating_stalls(retry_first=True)
+
+    def test_primary_database_catches_up_before_a_retry_stall(self):
+        self.check_alternating_stalls(retry_first=False)
+
+    def complete_with_primary_receipt(self):
         self.watch_completion(self.page)
         self.page.evaluate("attend(true, true)")
         self.page.get_by_role("slider", name="短休时长").press("Home")
@@ -1204,6 +1210,43 @@ class TimerTest(BrowserTest):
         self.clock.fast_forward(60_000)
         self.page.wait_for_function("notices.length === 1", polling=20)
         self.check_today(1, 1)
+
+    def check_alternating_stalls(self, retry_first):
+        self.complete_with_primary_receipt()
+        # Both databases now have the focus receipt. Only one will be
+        # available to record the end of the break before we switch windows.
+        self.hold_notice_database(retry=retry_first)
+        self.click("开始短休")
+        self.clock.fast_forward(60_000)
+        # Start the fallback interval only once the completed view has mounted.
+        expect(self.page.get_by_role("status")).to_have_text("短休已结束", timeout=1000)
+        self.clock.run_for(250 if retry_first else 1_000)
+        self.page.wait_for_function("notices.length === 2", polling=20)
+        self.page.evaluate("attend(false, false)")
+        self.page.evaluate("releaseNoticeRetry()" if retry_first else "releaseNotice()")
+        self.page.wait_for_function("window.releasedRetry" if retry_first else "window.released")
+        self.assertIsNone(self.page.evaluate("localStorage.getItem('pomodoro:announced')"))
+
+        self.hold_notice_database(retry=not retry_first)
+        other = self.page.context.new_page()
+        other.set_default_timeout(3000)
+        other.add_init_script("document.hasFocus = () => false")
+        other.goto(BASE)
+        expect(other.get_by_role("status")).to_have_text("短休已结束")
+        self.watch_completion(other)
+        # Let the real database reads and the fallback timer race normally.
+        self.clock.resume()
+        other.evaluate("attend(true, true)")
+        other.wait_for_function("localStorage.getItem('pomodoro:announced') !== null", polling=20)
+        self.page.evaluate("releaseNotice()" if retry_first else "releaseNoticeRetry()")
+        self.page.wait_for_function("window.released && window.releasedRetry")
+        self.clock.fast_forward(3_000)
+        self.assertEqual(other.evaluate("notices"), [])
+        self.assertEqual(self.page.evaluate("notices"), ["专注已完成。可以开始短休。", "短休已结束。可以开始专注。"])
+        self.check_today(1, 1)
+
+    def check_primary_receipt(self, reload):
+        self.complete_with_primary_receipt()
         if reload:
             self.click("开始短休")
             self.clock.fast_forward(60_000)
