@@ -762,8 +762,49 @@ class OfflineTest(unittest.TestCase):
             expect(other.get_by_text("今日专注 1 轮 · 25 分钟", exact=True)).to_be_visible()
             expect(other.locator("main")).to_have_css("display", "flex")
             self.assertEqual(other.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+        for file in ("manifest.webmanifest", "timer.svg"):
+            actual = other.evaluate("""async file => {
+                const response = await fetch(file);
+                return [response.headers.get("Content-Type"), [...new Uint8Array(await response.arrayBuffer())]];
+            }""", file)
+            self.assertEqual(actual, [TYPES[Path(file).suffix], list((DIST / file).read_bytes())])
         other.get_by_role("button", name="继续").click()
         expect(other.get_by_role("status")).to_have_text("专注中")
+
+    def test_late_empty_cache_result_can_still_restore_the_offline_timer(self):
+        self.check_slow_empty_cache(b"""
+            const match = caches.match.bind(caches);
+            let remaining = 2;
+            caches.match = async (key, ...args) => {
+                if ((key.endsWith('index.html') || key.endsWith('.js')) && remaining-- > 0) {
+                    await new Promise(resolve => setTimeout(resolve, 1300));
+                }
+                return match(key, ...args);
+            };
+        """)
+
+    def test_slow_local_copy_after_immediate_network_failure(self):
+        self.check_slow_empty_cache(b"""
+            const copy = readBackup;
+            readBackup = async (...args) => {
+                await new Promise(resolve => setTimeout(resolve, 1300));
+                return copy(...args);
+            };
+        """)
+
+    def check_slow_empty_cache(self, delay):
+        self.site.files["/pomodoro/sw.js"] += delay
+        self.start_second_round()
+        self.page.clock.fast_forward(1000)
+        self.page.get_by_role("button", name="暂停").click()
+        saved = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
+        self.empty_named_cache()
+        self.site.disconnected = True
+        for _ in range(2):
+            self.page.reload(timeout=3000)
+            expect(self.page.get_by_role("timer")).to_have_text("24:59", timeout=1000)
+            expect(self.page.get_by_text("今日专注 1 轮 · 25 分钟", exact=True)).to_be_visible()
+            self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
 
     def test_two_offline_windows_share_an_incomplete_shell_recovery(self):
         worker = "/pomodoro/sw.js"

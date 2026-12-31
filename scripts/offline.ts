@@ -40,13 +40,16 @@ export function offline(fonts: string[]): Plugin {
         .replace("<html ", "<html data-deferred-styles ")
         .replaceAll('<link rel="stylesheet"', '<link rel="stylesheet" media="not all"');
       integrity["index.html"] = digest(entry.source);
-      const optional = ["manifest.webmanifest", "timer.svg", ...fonts];
+      const metadata = ["manifest.webmanifest", "timer.svg"];
+      const optional = [...metadata, ...fonts];
+      const embedded: Record<string, string> = {};
       for (const file of optional) {
         const content = readFileSync(new URL(`../public/${file}`, import.meta.url));
         integrity[file] = digest(content);
+        if (metadata.includes(file)) embedded[file] = content.toString("utf8");
       }
       const version = createHash("sha256").update(worker).update(JSON.stringify(integrity)).digest("hex");
-      const manifest = { version, shell, optional, integrity };
+      const manifest = { version, shell, optional, integrity, embedded };
       this.emitFile({
         type: "asset",
         fileName: "sw.js",

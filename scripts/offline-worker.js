@@ -131,23 +131,23 @@ async function saveShell() {
   await shellRecord({ version: build.version, files }, worker);
 }
 
-async function readBackup() {
-  if (await caches.has(cacheName)) return shellRecord();
-}
-
-let restoring;
-async function restoreEmptyShell(backup) {
-  const copy = await backup;
+async function readBackup(inspection) {
+  if (!(await inspection)?.empty || !await caches.has(cacheName)) return;
+  const copy = await shellRecord();
   if (copy?.version !== build.version || copy.files.length !== build.shell.length) return;
-  // Never resurrect a deleted cache or replace a partially cached upgrade.
-  if (!await caches.has(cacheName)) return;
-  const cache = await caches.open(cacheName);
-  const responses = await Promise.all(build.shell.map(async (file, index) => {
+  return Promise.all(build.shell.map(async (file, index) => {
     const { bytes, headers } = copy.files[index];
     const response = new Response(bytes, { headers: shellHeaders(headers) });
     if (!usableResponse(file, response) || !await matchesBuild(file, bytes)) throw new TypeError("Invalid shell");
     return response;
   }));
+}
+
+let restoring;
+async function restoreEmptyShell(responses) {
+  // Never resurrect a deleted cache or replace a partially cached upgrade.
+  if (!responses || !await caches.has(cacheName)) return;
+  const cache = await caches.open(cacheName);
   if ((await cache.keys()).length || clearing || pendingShell.size) return readEntry();
   // Like an online repair, replace an empty cache that may discard writes.
   clearing = caches.delete(cacheName).finally(() => { clearing = undefined; });
@@ -185,14 +185,15 @@ async function preferCache(lookup, download, pending) {
   const read = lookup();
   const cached = await boundedRead(read);
   if (cached?.response) return cached;
-  const network = download(cached);
+  const late = cached === null ? boundedRead(read) : null;
+  const network = download(cached, late);
   // A navigation can miss a stylesheet that a previous page is still
   // saving. Race that repair against the network without delaying either.
-  const fallback = cached === null ? read : pending?.then(lookup);
+  const fallback = late || (pending && boundedRead(pending.then(lookup)));
   if (!fallback) return network;
 
   const ready = (result) => result?.response?.ok ? result : Promise.reject();
-  return Promise.any([network.then(ready), boundedRead(fallback).then(ready)]).catch(() => network);
+  return Promise.any([network.then(ready), fallback.then(ready)]).catch(() => network);
 }
 
 async function readCache(key) {
@@ -264,23 +265,30 @@ function isEmptyShell(html) {
     .trim();
 }
 
-async function loadEntry(request, backup) {
+const entryFallbackMs = 1800;
+async function preferEntry(download, backup, late) {
+  if (!backup) return download;
+  // Prefer an online upgrade when the cache is known to be empty up front.
+  // After a slow lookup the usual network race is already in progress.
+  if (!late) {
+    const response = await boundedRead(download, entryFallbackMs);
+    if (response) return response;
+  }
+  // A usable copy can win the race. A stalled database returns null,
+  // while a missing or invalid copy leaves the network in charge.
+  return Promise.race([download, backup.then((copy) => copy === undefined ? download : null)]);
+}
+
+async function loadEntry(request, backup, late) {
   // The page's loading hint cannot run before the server sends a document.
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 8000);
   try {
     const download = fetch(request, { signal: controller.signal });
-    // A disconnected origin can spend several seconds establishing TCP.
-    // With an empty named cache, prefer the local copy or a retry if both
-    // stores have stalled. Keep the normal body deadline once headers arrive.
-    let response = backup ? await boundedRead(download, 1800) : await download;
+    const response = await preferEntry(download, backup, late);
     if (!response) {
-      const copy = await backup;
-      if (copy === null || copy?.version === build.version) {
-        controller.abort();
-        return { response: recoveryPage(), offline: true };
-      }
-      response = await download;
+      controller.abort();
+      return { response: recoveryPage(), offline: true };
     }
     if (response.type === "opaqueredirect") return { response };
     if (response.status !== 200 || !usableResponse("index.html", response)) return { response: recoveryPage(true) };
@@ -305,21 +313,25 @@ async function readEntry() {
   return missing.length ? { missing, empty } : { response: entry };
 }
 
-async function navigate(request, key, previous, snapshot) {
-  const { missing = [], empty } = snapshot ?? {};
-  // Read in parallel with the network. A blocked database must not add a
-  // second timeout to a connection failure, or delay a healthy new version.
+async function navigate(request, key, previous, snapshot, late) {
   const running = restoring;
-  const backup = empty && !running ? boundedRead(readBackup(), 500).catch(() => undefined) : null;
+  // A slow cache can still prove it is empty during the second read window.
+  // Share the network's fallback deadline so a cold database can finish
+  // without delaying a healthy response or adding a second connection wait.
+  const backup = !running && (snapshot?.empty || late)
+    ? boundedRead(readBackup(late || snapshot), entryFallbackMs).catch(() => undefined)
+    : null;
   // The network may already serve a newer release than this worker.
-  const { response, bytes, offline } = await loadEntry(request, backup);
-  if (bytes && !response.redirected && (!snapshot || missing.includes("index.html"))) {
-    return { response, repair: repairEntry(key, response.clone(), bytes, empty) };
+  const { response, bytes, offline } = await loadEntry(request, backup, late);
+  if (bytes && !response.redirected && (!snapshot || snapshot.missing.includes("index.html"))) {
+    return { response, repair: repairEntry(key, response.clone(), bytes, snapshot?.empty) };
   }
+  if (response.status !== 503) return { response };
+  const { missing = [], empty } = snapshot ?? await late ?? {};
   // A second, now offline, navigation can arrive before the first one's
   // verified write finishes. Never delay a healthy network response or wait
   // for optional assets, and keep the retry page available if storage hangs.
-  if (response.status === 503 && missing.length && missing.every((file) => previous.has(file))) {
+  if (missing.length && missing.every((file) => previous.has(file))) {
     const repairs = Promise.all(missing.map((file) => previous.get(file))).then(readEntry);
     const recovered = await boundedRead(repairs, 2500).catch(() => undefined);
     if (recovered?.response) return recovered;
@@ -328,7 +340,10 @@ async function navigate(request, key, previous, snapshot) {
     // A second tab may see only the first few writes. Share the repair but
     // give each navigation its own consumable response body.
     if (!running && !restoring) {
-      restoring = boundedRead(restoreEmptyShell(backup)).catch(() => undefined)
+      // The backup already has a deadline. Start the shorter write budget
+      // after it arrives, even if the network failed immediately.
+      restoring = backup.then((copy) => boundedRead(restoreEmptyShell(copy)))
+        .catch(() => undefined)
         .finally(() => { restoring = undefined; });
     }
     const recovered = await (running || restoring);
@@ -339,6 +354,12 @@ async function navigate(request, key, previous, snapshot) {
 
 async function serve(request, key, file) {
   if (request.mode === "navigate") return { response: await fetch(request) };
+  // WebKit can wait for the manifest before firing load. After cache loss
+  // these small installation files are still part of the active worker.
+  if (Object.hasOwn(build.embedded, file)) {
+    const type = file.endsWith(".svg") ? "image/svg+xml" : "application/manifest+json";
+    return { response: new Response(build.embedded[file], { headers: { "Content-Type": type } }) };
+  }
   // The integrity-checked script can start the timer while its copy is
   // still being written. Clone before the browser consumes the response.
   const response = await fetch(reload(file));
@@ -364,7 +385,7 @@ self.addEventListener("fetch", (event) => {
     if (url.href === scope) url.pathname += "index.html";
     if (url.href === absolute("index.html")) {
       const previous = new Map(pendingShell);
-      respond(event, preferCache(readEntry, (snapshot) => navigate(request, url.href, previous, snapshot)));
+      respond(event, preferCache(readEntry, (snapshot, late) => navigate(request, url.href, previous, snapshot, late)));
       return;
     }
   }
