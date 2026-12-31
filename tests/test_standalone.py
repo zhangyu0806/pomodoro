@@ -201,6 +201,8 @@ class StandaloneTest(unittest.TestCase):
     def check_file_idle_reads(self, page):
         page.evaluate("""() => {
             window.reads = window.writes = 0;
+            if (window.trackingStorage) return;
+            window.trackingStorage = true;
             const get = Storage.prototype.getItem, set = Storage.prototype.setItem;
             Storage.prototype.getItem = function(k) { reads++; return get.call(this, k); };
             Storage.prototype.setItem = function(k, v) { writes++; return set.call(this, k, v); };
@@ -208,6 +210,39 @@ class StandaloneTest(unittest.TestCase):
         page.clock.run_for(12_000)
         self.assertEqual(page.evaluate("writes"), 0)
         self.assertLessEqual(page.evaluate("reads"), 12)
+
+    def test_idle_visible_file_follows_silent_changes_within_two_seconds(self):
+        with self.file_window() as (page, url):
+            start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+            page.clock.install(time=start)
+            page.clock.pause_at(start + timedelta(seconds=1))
+            page.add_init_script("""for (const name of ['storage', 'focus']) {
+                window.addEventListener(name, event => event.stopImmediatePropagation(), true);
+            }""")
+            page.goto(url)
+            other = page.context.new_page()
+            other.goto(url)
+            page.reload()
+            page.clock.run_for(12_000)
+            self.check_file_idle_reads(page)
+            for label, status, display in [
+                ("开始", "专注中", "24:58"),
+                ("暂停", "专注已暂停", "24:58"),
+                ("继续", "专注中", "24:56"),
+                ("重置", "专注", "25:00"),
+            ]:
+                other.get_by_role("button", name=label, exact=True).click()
+                page.clock.run_for(2_000)
+                expect(page.get_by_role("status")).to_have_text(status, timeout=1000)
+                expect(page.get_by_role("timer")).to_have_text(display, timeout=1000)
+                expect(page).to_have_title(f"{display} {status} · 番茄钟", timeout=1000)
+                if label == "暂停":
+                    self.check_file_idle_reads(page)
+
+            # A single wake-up after several missed ticks still updates the theme.
+            other.get_by_role("button", name="切到暗色").click()
+            page.clock.fast_forward(5000)
+            expect(page.locator("html")).to_have_attribute("data-theme", "dark")
 
     def test_visible_file_recovers_silent_pause_and_restart_while_idle(self):
         with TemporaryDirectory(prefix="pomo-") as directory, sync_playwright() as playwright:

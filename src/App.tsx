@@ -196,10 +196,22 @@ export default function App() {
       window.clearTimeout(followUp);
       if (document.visibilityState === "visible") {
         if (performance.now() < quickChecksUntil.current) followUp = window.setTimeout(checkAgain, 250);
+        // Reloaded WebKit files can miss every storage event. Check the
+        // timer twice per preference check, without polling failed saves
+        // more often or adding another timer.
+        const checksPerCycle = saveStatus === "saved" ? 2 : 1;
+        let checks = 0;
+        let lastPreferences = performance.now();
         interval = window.setInterval(() => {
           checkFileSession();
-          syncPreferences();
-        }, FILE_SYNC_MS);
+          // A suspended page can miss several intervals before its next tick.
+          const now = performance.now();
+          if (++checks === checksPerCycle || now - lastPreferences >= FILE_SYNC_MS) {
+            checks = 0;
+            lastPreferences = now;
+            syncPreferences();
+          }
+        }, FILE_SYNC_MS / checksPerCycle);
       }
     }
     watch();
