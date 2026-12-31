@@ -71,15 +71,19 @@ function claimWhileVisible(
     if (current?.startsWith(prefix)) contenders.add(current);
     nominated = current === ticket || writeStorage(PENDING, ticket);
     if (standby && (nominated || current === "")) {
-      // Other waiting pages can wake on the same release. Let their writes
-      // settle. If a new nomination no longer fits, give another window
-      // the same grace period as the no-ticket fallback below.
+      // Give other writers a turn if a new nomination no longer fits.
+      // The final check has already waited for the previous nominee.
       window.clearTimeout(timeout);
-      timeout = window.setTimeout(recheck, nominated ? 80 : 600);
+      timeout = window.setTimeout(recheck, nominated || retried ? 80 : 600);
     }
   }
   function leave() {
-    if (standby) window.clearTimeout(timeout);
+    if (standby) {
+      window.clearTimeout(timeout);
+      // Losing focus cancels this wait, not the next one. The next owner
+      // can leave without a storage event after this window returns.
+      retried = false;
+    }
     // A previous nominee may already be hidden. Only a page that is still
     // in the foreground should pick up the released ticket.
     if (ownsSlot()) writeStorage(PENDING, "");

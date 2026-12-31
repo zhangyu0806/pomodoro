@@ -662,7 +662,13 @@ class TimerTest(BrowserTest):
     def test_waiting_window_can_announce_when_the_released_ticket_no_longer_fits(self):
         self.check_reminder_handoff(quota=True)
 
-    def check_reminder_handoff(self, third=False, miss_storage=False, quota=False):
+    def test_refocused_window_rechecks_a_second_missed_handoff(self):
+        self.check_reminder_handoff(miss_storage=True, refocus=True)
+
+    def test_refocused_window_rechecks_a_second_missed_handoff_at_quota(self):
+        self.check_reminder_handoff(miss_storage=True, refocus=True, quota=True)
+
+    def check_reminder_handoff(self, third=False, miss_storage=False, quota=False, refocus=False):
         self.hold_notice_database()
         self.hold_notice_database(retry=True)
         self.click("开始")
@@ -683,7 +689,7 @@ class TimerTest(BrowserTest):
         if miss_storage:
             self.page.evaluate("addEventListener('storage', e => e.stopImmediatePropagation(), true)")
         self.page.evaluate("attend(true, true)")
-        self.clock.run_for(520)
+        self.clock.run_for(950 if refocus else 520)
         pages[1].evaluate("attend(true, true)")
         if third:
             self.clock.run_for(150)
@@ -691,6 +697,18 @@ class TimerTest(BrowserTest):
             self.clock.run_for(170)
             pages[1].evaluate("attend(false, false)")
             self.clock.run_for(370)
+        elif refocus:
+            # The first standby check ran at 1700 ms. Both tabs lose focus
+            # and return, then the second leaves just after the next check.
+            self.clock.run_for(760)
+            self.page.evaluate("attend(false, false)")
+            self.clock.run_for(20)
+            pages[1].evaluate("attend(false, false)")
+            self.clock.run_for(30)
+            self.page.evaluate("attend(true, true)")
+            self.clock.run_for(30)
+            pages[1].evaluate("attend(true, true)")
+            self.clock.run_for(100)
         else:
             self.clock.run_for(690)
         self.assertEqual(self.page.evaluate("notices"), [])
@@ -709,7 +727,7 @@ class TimerTest(BrowserTest):
                 };
             }""")
         pages[-1].evaluate("attend(false, false)")
-        self.clock.run_for(1_790)
+        self.clock.run_for(1_110 if refocus else 1_790)
         if quota:
             self.assertGreater(self.page.evaluate("denied"), 0)
         expect(self.page.locator('[aria-live=polite]').filter(has_text="专注已完成")).to_have_count(1)
