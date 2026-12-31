@@ -53,8 +53,9 @@ function trackRepair(file, write) {
   pendingShell.set(file, write);
   return write.finally(() => {
     if (pendingShell.get(file) === write) pendingShell.delete(file);
-    // The last repaired file may complete a previously damaged upgrade.
-    if (previousVersions.length && !pendingShell.size) return checkActivation();
+    // The online repair can also replace a damaged or missing offline copy,
+    // even if this build was the only one ever installed.
+    if (!pendingShell.size) return checkActivation();
   });
 }
 
@@ -94,7 +95,7 @@ self.addEventListener("install", (event) => event.waitUntil(install()));
 
 // WebKit can lose every entry on worker restart while retaining the cache
 // name. Keep a single copy of the active shell, never any user records.
-function shellRecord(value, worker) {
+function shellRecord(value, canWrite) {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(prefix + "offline", 1);
     request.onupgradeneeded = () => request.result.createObjectStore("shell");
@@ -102,7 +103,7 @@ function shellRecord(value, worker) {
     request.onsuccess = () => {
       const db = request.result;
       try {
-        if (worker?.state === "redundant") return resolve();
+        if (canWrite && !canWrite()) return resolve();
         const tx = db.transaction("shell", value ? "readwrite" : "readonly");
         const store = tx.objectStore("shell");
         const operation = value ? store.put(value, "active") : store.get("active");
@@ -126,19 +127,25 @@ function shellHeaders(headers) {
 // activation handler. Check for leftover versions on the first cold visit.
 let checkedActivation = false;
 let previousVersions = [];
+let copyRevision = 0;
 function checkActivation(activating = false) {
   return boundedRead(finishActivation(activating), activating ? 500 : 2500).catch(() => {});
 }
 
 async function finishActivation(activating) {
   const worker = self.registration.active;
-  const current = () => (activating ? worker?.state !== "redundant" : worker?.state === "activated") &&
+  // A navigation may have saved a verified copy while activation was
+  // waiting for its database connection. Drop the late write as well.
+  const revision = copyRevision;
+  const current = () => revision === copyRevision &&
+    (activating ? worker?.state !== "redundant" : worker?.state === "activated") &&
     !self.registration.waiting && !self.registration.installing;
   if (!current()) return;
   const keys = await caches.keys();
   const previous = keys.filter(key => key.startsWith(prefix) && key !== cacheName);
-  if (!keys.includes(cacheName) || (!activating && !previous.length) || !current()) return;
+  if (!keys.includes(cacheName) || !current()) return;
   previousVersions = previous;
+  if (!activating && !previous.length && await readCopy(build.shell).catch(() => null)) return true;
   // Files can disappear or change while an older window stays open.
   // Check decoded bytes again before replacing the last good offline copy.
   const cache = activating ? await caches.open(cacheName) : null;
@@ -151,9 +158,11 @@ async function finishActivation(activating) {
     return { bytes, headers: shellHeaders(response.headers) };
   }));
   // Retire only versions seen before this write, never a pending upgrade.
-  if (current() && await shellRecord({ version: build.version, files }, worker) && current()) {
+  if (current() && await shellRecord({ version: build.version, files }, current) && current()) {
+    copyRevision++;
     previousVersions = [];
     await Promise.all(previous.map(key => caches.delete(key)));
+    return true;
   }
 }
 
@@ -188,9 +197,9 @@ async function restoreEmptyShell(responses) {
 }
 
 async function activate() {
-  checkedActivation = true;
   // Let clients start even if opening the offline database takes too long.
-  await checkActivation(true);
+  // If the first write failed, try once more on the next navigation.
+  checkedActivation = await checkActivation(true);
   await self.clients.claim();
 }
 

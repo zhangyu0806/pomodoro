@@ -860,7 +860,58 @@ class OfflineTest(unittest.TestCase):
         for page in (first, second):
             expect(page.get_by_role("timer")).to_have_text("01:00")
 
+    def observe_offline_copy(self):
+        self.site.files["/pomodoro/sw.js"] += b"""
+            self.addEventListener('message', event => {
+                if (event.data !== 'check-copy') return;
+                const ready = readCopy(build.shell).then(copy => !!copy, () => false);
+                event.waitUntil(ready.then(ok => event.ports[0].postMessage(ok)));
+            });
+        """
+
+    copy_ready = """() => new Promise(resolve => {
+        const {port1, port2} = new MessageChannel();
+        port1.onmessage = e => { port1.close(); resolve(e.data); };
+        navigator.serviceWorker.controller.postMessage('check-copy', [port2]);
+    })"""
+
+    def check_second_outage(self):
+        saved = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
+        self.wait_for_async_check(self.page, self.copy_ready)
+        self.empty_named_cache()
+        self.site.home_failure = 503
+        self.page.reload(timeout=3000)
+        expect(self.page.get_by_role("timer")).to_have_text("01:00")
+        self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+
+    def test_later_visit_can_retry_the_first_offline_copy_after_quota_failure(self):
+        self.observe_offline_copy()
+        self.site.files["/pomodoro/sw.js"] += b"""
+            const put = IDBObjectStore.prototype.put;
+            IDBObjectStore.prototype.put = function(...args) {
+                if (this.name === 'shell' && self.registration.active?.state === 'activating') {
+                    throw new DOMException('full', 'QuotaExceededError');
+                }
+                return put.apply(this, args);
+            };
+        """
+        self.load()
+        self.page.get_by_role("slider", name="专注时长").press("Home")
+        self.assertFalse(self.page.evaluate(self.copy_ready))
+        self.page.reload(timeout=3000)
+        self.check_second_outage()
+
+    def test_repairing_a_script_rebuilds_a_missing_copy_without_an_upgrade(self):
+        self.observe_offline_copy()
+        self.load()
+        self.page.get_by_role("slider", name="专注时长").press("Home")
+        self.remove_offline_copy()
+        self.remove_cached_script()
+        self.page.reload(timeout=3000)
+        self.check_second_outage()
+
     def test_damaged_offline_copy_never_repopulates_an_empty_cache(self):
+        self.observe_offline_copy()
         self.load()
         self.page.get_by_role("slider", name="专注时长").press("Home")
         self.page.evaluate("""() => new Promise((resolve, reject) => {
@@ -888,6 +939,7 @@ class OfflineTest(unittest.TestCase):
         self.site.disconnected = False
         self.page.get_by_role("link", name="重新加载").click()
         expect(self.page.get_by_role("timer")).to_have_text("01:00")
+        self.check_second_outage()
 
     def test_unresponsive_offline_database_does_not_block_install_or_retry(self):
         worker = "/pomodoro/sw.js"
@@ -900,9 +952,22 @@ class OfflineTest(unittest.TestCase):
         expect(self.page.get_by_role("link", name="重新加载")).to_be_visible()
 
     def test_slow_database_open_can_finish_after_activation(self):
+        self.check_late_database_open(reload_first=False)
+
+    def test_late_activation_does_not_rewrite_a_copy_saved_on_reload(self):
+        self.check_late_database_open(reload_first=True)
+
+    def check_late_database_open(self, reload_first):
+        self.observe_offline_copy()
         worker = "/pomodoro/sw.js"
         self.site.files[worker] = b"""
             const open = indexedDB.open.bind(indexedDB);
+            const put = IDBObjectStore.prototype.put;
+            let writes = 0;
+            IDBObjectStore.prototype.put = function(...args) {
+                if (this.name === 'shell') writes++;
+                return put.apply(this, args);
+            };
             let release;
             const held = new Promise(resolve => { release = resolve; });
             const stored = new Promise(resolve => {
@@ -920,16 +985,23 @@ class OfflineTest(unittest.TestCase):
             self.addEventListener('message', event => {
                 if (event.data !== 'release') return;
                 release();
-                event.waitUntil(stored.then(() => event.ports[0].postMessage(true)));
+                event.waitUntil(stored.then(() => event.ports[0].postMessage(writes)));
             });
         """ + self.site.files[worker]
         self.load()
+        if reload_first:
+            self.page.reload(timeout=3000)
+            self.wait_for_async_check(self.page, self.copy_ready)
         self.page.evaluate("""() => {
             const channel = new MessageChannel();
-            channel.port1.onmessage = () => { window.released = true; };
+            channel.port1.onmessage = event => {
+                window.writes = event.data;
+                window.released = true;
+            };
             navigator.serviceWorker.controller.postMessage('release', [channel.port2]);
         }""")
         self.page.wait_for_function("window.released")
+        self.assertEqual(self.page.evaluate("window.writes"), 1)
         self.empty_named_cache()
         self.site.disconnected = True
         self.page.reload()
