@@ -315,29 +315,32 @@ async function preferEntry(download, backup, late) {
   return Promise.race([download, backup.then((copy) => copy === undefined ? download : null)]);
 }
 
+// Headers alone can't start the app. Keep the network in the race with
+// the offline copy until the whole document is available.
+async function downloadEntry(request, signal) {
+  const response = await fetch(request, { signal });
+  if (response.type === "opaqueredirect") return { response };
+  if (response.status >= 500) return { response: recoveryPage(true), offline: true };
+  if (response.status !== 200 || !usableResponse("index.html", response)) return { response: recoveryPage(true) };
+  const bytes = await response.clone().arrayBuffer();
+  const html = new TextDecoder().decode(bytes);
+  // A truncated or empty 200 can have the advertised length. Only an
+  // empty named cache with an intact copy can fall back to this build.
+  if (!/<\/(body|html)\s*>/i.test(html) || isEmptyShell(html)) {
+    return { response: recoveryPage(true), offline: true };
+  }
+  return { response, bytes };
+}
+
 async function loadEntry(request, backup, late) {
   // The page's loading hint cannot run before the server sends a document.
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 8000);
   try {
-    const download = fetch(request, { signal: controller.signal });
-    const response = await preferEntry(download, backup, late);
-    if (!response) {
-      controller.abort();
-      return { response: recoveryPage(), offline: true };
-    }
-    if (response.type === "opaqueredirect") return { response };
-    // A temporarily unavailable site can return a real HTTP response.
-    // An empty named cache may still have a verified copy of this build.
-    if (response.status >= 500) return { response: recoveryPage(true), offline: true };
-    if (response.status !== 200 || !usableResponse("index.html", response)) return { response: recoveryPage(true) };
-    // Once a partial head is handed to the browser there may be no body to
-    // display a retry link. Keep the small entry under the same time limit
-    // through EOF, including when a server reports a truncated length as OK.
-    const bytes = await response.clone().arrayBuffer();
-    const html = new TextDecoder().decode(bytes);
-    if (!/<\/(body|html)\s*>/i.test(html) || isEmptyShell(html)) return { response: recoveryPage(true) };
-    return { response, bytes };
+    const entry = await preferEntry(downloadEntry(request, controller.signal), backup, late);
+    if (entry) return entry;
+    controller.abort();
+    return { response: recoveryPage(), offline: true };
   } catch {
     return { response: recoveryPage(controller.signal.aborted), offline: !controller.signal.aborted };
   } finally {

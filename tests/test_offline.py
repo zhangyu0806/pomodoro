@@ -800,6 +800,39 @@ class OfflineTest(unittest.TestCase):
         other.get_by_role("button", name="继续").click()
         expect(other.get_by_role("status")).to_have_text("专注中")
 
+    def check_interrupted_home_with_copy(self, stalled):
+        self.start_second_round()
+        self.page.clock.fast_forward(1000)
+        self.page.get_by_role("button", name="暂停").click()
+        saved = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
+        self.empty_named_cache()
+        if stalled:
+            self.block_request("/pomodoro/", prefix_size=1024)
+        else:
+            self.site.files["/pomodoro/index.html"] = b"  \n"
+        self.page.reload(timeout=3000)
+        for attempt in range(2):
+            if attempt:
+                self.site.disconnected = True
+                self.page.reload(timeout=3000)
+            expect(self.page.get_by_role("timer")).to_have_text("24:59")
+            expect(self.page.get_by_text("今日专注 1 轮 · 25 分钟", exact=True)).to_be_visible()
+            self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+
+    def test_stalled_document_after_cache_loss_can_use_a_verified_copy(self):
+        self.check_interrupted_home_with_copy(stalled=True)
+
+    def test_blank_document_after_cache_loss_can_use_a_verified_copy(self):
+        self.check_interrupted_home_with_copy(stalled=False)
+
+    def test_empty_cache_does_not_use_the_copy_over_a_real_new_document(self):
+        self.load()
+        self.empty_named_cache()
+        self.site.files["/pomodoro/index.html"] = b"<html><body><main>New timer</main></body></html>"
+        self.page.reload(timeout=3000)
+        expect(self.page.get_by_text("New timer", exact=True)).to_be_visible()
+        self.assertFalse(self.page.evaluate("caches.match('index.html').then(r => !!r)"))
+
     def test_late_empty_cache_result_can_still_restore_the_offline_timer(self):
         self.check_slow_empty_cache(b"""
             const match = caches.match.bind(caches);
