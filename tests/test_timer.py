@@ -3398,8 +3398,8 @@ class TimerTest(BrowserTest):
         self.check("00:30", 0)
         expect(self.page.get_by_role("status")).to_have_text("专注已暂停")
 
-    def block_timer_writes(self):
-        self.page.evaluate("""() => {
+    def block_timer_writes(self, page=None):
+        (page or self.page).evaluate("""() => {
             const write = Storage.prototype.setItem;
             window.restoreWrites = () => {
                 Storage.prototype.setItem = write;
@@ -3688,8 +3688,49 @@ class TimerTest(BrowserTest):
         self.assertEqual(local["timer"]["remainingMs"], 0)
         self.check_today(1, 1)
 
+    def two_unsaved_completions(self, after_break=False):
+        self.prepare_delayed_events()
+        self.click("开始")
+        if after_break:
+            self.clock.fast_forward(60_000)
+            self.click("开始短休")
+        other = self.page.context.new_page()
+        other.goto(BASE)
+        self.page.evaluate("window.delayed = true")
+        saved = "JSON.parse(localStorage.getItem('pomodoro:v1'))"
+        before = other.evaluate(saved)
+        self.block_timer_writes()
+        self.block_timer_writes(other)
+        self.clock.fast_forward(300_000 if after_break else 60_000)
+        for page in (self.page, other):
+            expect(page.get_by_role("status")).to_have_text("短休已结束" if after_break else "专注已完成")
+            expect(page.get_by_role("note")).to_contain_text("请导出备份")
+        self.page.get_by_role("slider", name="短休时长").press("ArrowRight")
+        other.get_by_role("slider", name="长休时长").press("ArrowRight")
+        self.assertEqual(other.evaluate(saved), before)
+        other.evaluate("restoreWrites()")
+        self.assertEqual(other.evaluate(saved)["completedRun"], before["timer"]["runId"])
+        return other
+
+    def test_both_windows_can_edit_settings_before_either_saves_the_completion(self):
+        other = self.two_unsaved_completions()
+        saved = "JSON.parse(localStorage.getItem('pomodoro:v1'))"
+        first = other.evaluate(saved)
+        self.page.evaluate("window.delayed = false; restoreWrites()")
+        self.assertEqual(other.evaluate(saved), {**first, "durations": {"focus": 1, "short": 6, "long": 16}})
+        self.check_today(1, 1)
+        expect(self.page.get_by_role("note")).to_have_count(0)
+        self.page.reload()
+        self.click("开始短休")
+        self.check("06:00", 1)
+
+    def test_unsaved_completion_cannot_change_settings_after_another_break(self):
+        self.check_repeated_break_setting(self.two_unsaved_completions(after_break=True))
+
     def test_pending_setting_cannot_follow_a_repeated_break_with_the_same_totals(self):
-        other = self.unsaved_setting_after_completion(after_break=True)
+        self.check_repeated_break_setting(self.unsaved_setting_after_completion(after_break=True))
+
+    def check_repeated_break_setting(self, other):
         saved = "JSON.parse(localStorage.getItem('pomodoro:v1'))"
         first = other.evaluate(saved)
         other.get_by_role("button", name="重来").click()

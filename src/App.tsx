@@ -175,20 +175,27 @@ export default function App() {
 
   // Keep the idle check on visible files only. A hidden countdown can
   // check the shared timer on an existing tick without another interval.
-  const unsavedCompletion = useRef<string | undefined>(undefined);
+  const quickChecksUntil = useRef(0);
   const completion = finished ? runId : undefined;
   useEffect(() => {
     if (location.protocol !== "file:") return;
-    // Another window can save our failed completion and immediately start a
-    // break. The acknowledgement can arrive on return or during an idle check.
-    const confirmed = completion && unsavedCompletion.current === completion && saveStatus === "saved";
-    unsavedCompletion.current = saveStatus === "unavailable" ? completion : undefined;
+    // Reloaded files can miss storage events. Briefly check the timer more
+    // often on opening and after a saved completion, when another window
+    // can immediately start the next round. Keep the idle rate afterwards.
+    if (!quickChecksUntil.current || (completion && saveStatus === "saved")) {
+      quickChecksUntil.current = performance.now() + 2 * FILE_SYNC_MS;
+    }
     let interval: number | undefined;
     let followUp: number | undefined;
+    function checkAgain() {
+      if (performance.now() < quickChecksUntil.current) followUp = window.setTimeout(checkAgain, 500);
+      checkFileSession();
+    }
     function watch() {
       window.clearInterval(interval);
       window.clearTimeout(followUp);
       if (document.visibilityState === "visible") {
+        if (performance.now() < quickChecksUntil.current) followUp = window.setTimeout(checkAgain, 250);
         interval = window.setInterval(() => {
           checkFileSession();
           syncPreferences();
@@ -196,9 +203,6 @@ export default function App() {
       }
     }
     watch();
-    if (confirmed && document.visibilityState === "visible") {
-      followUp = window.setTimeout(checkFileSession, 250);
-    }
     document.addEventListener("visibilitychange", watch);
     return () => {
       window.clearInterval(interval);

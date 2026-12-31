@@ -71,7 +71,8 @@ function progressKey(timer: Timer) {
 function reconcileRound(previous: string | null, edit: PendingSave | null, latest: Session, now: number, runId?: string) {
   if (!previous || !edit) return null;
   const pending = edit.value;
-  const local: Session = JSON.parse(pending); // Only snapshots produced by savedSession.
+  const local = rawSession(pending);
+  if (!local) return null;
   const prior = local.timer;
   const pause = isPaused(prior);
 
@@ -83,12 +84,18 @@ function reconcileRound(previous: string | null, edit: PendingSave | null, lates
   const current = latest.timer;
   const edited = MODES.some(mode => local.durations[mode] !== base.durations[mode]);
   if (current.deadline === null) {
-    // Require the same result in all three saves and evidence it is still
-    // the same round. Only a completion carries its own marker in storage.
+    if (!edited) return null;
+    // Both tabs can finish while storage is full. Match both results to
+    // the last shared run, even if a reload changed the order of fields.
+    if (current.remainingMs === 0 && before.deadline !== null) {
+      if (!before.runId || before.runId !== current.completedRun || before.runId !== prior.completedRun ||
+          prior.mode !== current.mode || prior.rounds !== current.rounds || progressKey(prior) !== progressKey(current)) return null;
+      return mergeDurations(base, local, latest);
+    }
+    // Otherwise the last common save must already contain the same result.
     const same = current.remainingMs === 0 ? current.completedRun
       : isPaused(current) && edit.pausedRun && checkpointRun() === edit.pausedRun;
-    if (!edited || !same ||
-        savedSession({ durations: base.durations, timer: current }) !== previous ||
+    if (!same || savedSession({ durations: base.durations, timer: current }) !== previous ||
         savedSession({ durations: local.durations, timer: current }) !== pending) return null;
     return mergeDurations(base, local, latest);
   }

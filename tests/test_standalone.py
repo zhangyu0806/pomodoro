@@ -158,6 +158,57 @@ class StandaloneTest(unittest.TestCase):
             page.evaluate("visible('visible'); visible('hidden')")
             self.assertEqual(json.loads(other.evaluate(checkpoint))["seen"], page.evaluate("Date.now()"))
 
+    def test_reloaded_file_follows_a_silent_start_and_pause_in_the_first_second(self):
+        with self.file_window() as (page, url):
+            start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+            page.clock.install(time=start)
+            page.clock.pause_at(start + timedelta(seconds=1))
+            page.add_init_script("""addEventListener('storage', e => e.stopImmediatePropagation(), true)""")
+            page.goto(url)
+            other = page.context.new_page()
+            other.goto(url)
+            page.reload()
+            other.get_by_role("button", name="开始", exact=True).click()
+            page.clock.run_for(750)
+            expect(page).to_have_title("25:00 专注中 · 番茄钟", timeout=1000)
+            other.get_by_role("button", name="暂停").click()
+            page.clock.run_for(750)
+            expect(page).to_have_title("25:00 专注已暂停 · 番茄钟", timeout=1000)
+            expect(page.get_by_role("button", name="继续")).to_be_visible()
+            page.clock.run_for(10_000)
+            self.check_file_idle_reads(page)
+
+    def test_visible_file_follows_a_silent_break_just_after_completion(self):
+        with self.file_window() as (page, url):
+            start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+            page.clock.install(time=start)
+            page.clock.pause_at(start + timedelta(seconds=1))
+            page.add_init_script("""addEventListener('storage', e => e.stopImmediatePropagation(), true)""")
+            page.goto(url)
+            page.get_by_role("button", name="开始", exact=True).click()
+            page.clock.fast_forward(25 * 60_000)
+            expect(page.get_by_role("status")).to_have_text("专注已完成")
+            other = page.context.new_page()
+            other.goto(url)
+            page.clock.run_for(5_100)
+            other.get_by_role("button", name="开始短休").click()
+            page.clock.run_for(750)
+            expect(page).to_have_title("05:00 短休中 · 番茄钟", timeout=1000)
+            expect(page.get_by_text("累计 1 轮", exact=True)).to_be_visible()
+            page.clock.run_for(10_000)
+            self.check_file_idle_reads(page)
+
+    def check_file_idle_reads(self, page):
+        page.evaluate("""() => {
+            window.reads = window.writes = 0;
+            const get = Storage.prototype.getItem, set = Storage.prototype.setItem;
+            Storage.prototype.getItem = function(k) { reads++; return get.call(this, k); };
+            Storage.prototype.setItem = function(k, v) { writes++; return set.call(this, k, v); };
+        }""")
+        page.clock.run_for(12_000)
+        self.assertEqual(page.evaluate("writes"), 0)
+        self.assertLessEqual(page.evaluate("reads"), 12)
+
     def test_visible_file_recovers_silent_pause_and_restart_while_idle(self):
         with TemporaryDirectory(prefix="pomo-") as directory, sync_playwright() as playwright:
             root = Path(directory)
@@ -186,15 +237,7 @@ class StandaloneTest(unittest.TestCase):
                 expect(other.locator("html")).to_have_attribute("data-theme", "dark")
 
                 # A passive check must not continually write even if storage is shared.
-                other.evaluate("""() => {
-                    window.reads = window.writes = 0;
-                    const get = Storage.prototype.getItem, set = Storage.prototype.setItem;
-                    Storage.prototype.getItem = function(k) { reads++; return get.call(this, k); };
-                    Storage.prototype.setItem = function(k, v) { writes++; return set.call(this, k, v); };
-                }""")
-                first.clock.run_for(12_000)
-                self.assertEqual(other.evaluate("writes"), 0)
-                self.assertLessEqual(other.evaluate("reads"), 12)
+                self.check_file_idle_reads(other)
                 first.get_by_role("button", name="继续").click()
                 first.clock.fast_forward(5_000)
                 expect(status).to_have_text("专注中")
