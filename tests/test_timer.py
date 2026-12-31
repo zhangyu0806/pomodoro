@@ -102,6 +102,34 @@ class TimerTest(BrowserTest):
         self.check("02:00", 2)
         self.check_today(2, 3)
 
+    def test_next_callback_sees_the_completed_round_and_new_day_together(self):
+        self.clock.set_system_time(datetime(2026, 12, 31, 15, 59, tzinfo=timezone.utc))
+        self.click("开始")
+        for seconds, status in [(60, "专注已完成"), (300, "短休已结束")]:
+            self.clock.fast_forward((seconds - 1) * 1000)
+            expect(self.page.get_by_role("timer")).to_have_text("00:01")
+            # Queue another observer after the timer's final scheduled tick.
+            run = self.page.evaluate("""() => {
+                const read = () => JSON.parse(localStorage.getItem('pomodoro:v1'));
+                window.atDeadline = null;
+                setTimeout(() => {
+                    const {timer, completedRun} = read();
+                    window.atDeadline = [
+                        document.title, document.querySelector('[role=timer]').textContent,
+                        document.querySelector('[role=status]').textContent,
+                        document.body.innerText.includes('今日专注 1 轮 · 1 分钟'),
+                        timer.rounds, timer.daily?.day, timer.deadline, completedRun,
+                    ];
+                }, 1000);
+                return read().timer.runId;
+            }""")
+            self.clock.fast_forward(1000)
+            self.assertEqual(self.page.evaluate("atDeadline"), [
+                status + " · 番茄钟", "00:00", status, True, 1, "2027-1-1", None, run,
+            ])
+            if seconds == 60:
+                self.click("开始短休")
+
     def test_cross_midnight_and_paused_day_rollover(self):
         # 23:58:30 in Taipei. First focus ends today, second ends tomorrow.
         self.clock.set_system_time(datetime(2026, 1, 1, 15, 58, 30, tzinfo=timezone.utc))
@@ -3897,6 +3925,41 @@ class TimerTest(BrowserTest):
         other.get_by_role("button", name="重置").click()
         other.get_by_role("button", name="开始", exact=True).click()
         self.check_displaced_pause(other)
+
+    def retry_local_completion(self, edit):
+        other, _ = self.delay_unsaved_edit()
+        saved = "JSON.parse(localStorage.getItem('pomodoro:v1'))"
+        run = other.evaluate(saved)["timer"]["runId"]
+        self.page.evaluate("""() => {
+            window.originalRead = Storage.prototype.getItem;
+            Storage.prototype.getItem = function(key) {
+                if (key === 'pomodoro:v1') throw new DOMException('blocked', 'SecurityError');
+                return window.originalRead.call(this, key);
+            };
+        }""")
+        other.get_by_role("slider", name="长休时长").press("ArrowRight")
+        other.close()
+        self.clock.fast_forward(48_000)
+        self.check_today(1, 1)
+        expect(self.page.get_by_role("note")).to_be_visible()
+        if edit:
+            self.page.get_by_role("slider", name="短休时长").press("ArrowRight")
+        self.page.evaluate("Storage.prototype.getItem = window.originalRead; window.delayed = false; restoreWrites()")
+        result = self.page.evaluate(saved)
+        self.assertEqual(result["completedRun"], run)
+        self.assertEqual(result["durations"], {"focus": 1, "short": 6 if edit else 5, "long": 16})
+        self.page.locator("summary").click()
+        expect(self.page.get_by_role("button", name="导出未保存进度")).to_have_count(0)
+        self.page.reload()
+        self.check_today(1, 1)
+        self.click("开始短休")
+        self.check("06:00" if edit else "05:00", 1)
+
+    def test_locally_finished_timer_merges_edits_with_an_overdue_save(self):
+        self.retry_local_completion(edit=True)
+
+    def test_already_credited_local_timer_needs_no_duplicate_recovery_export(self):
+        self.retry_local_completion(edit=False)
 
     def test_late_retry_keeps_pause_after_tab_only_changed_settings_and_closed(self):
         other, _ = self.delay_unsaved_pause()

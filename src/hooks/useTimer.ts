@@ -83,19 +83,20 @@ function reconcileRound(previous: string | null, edit: PendingSave | null, lates
   const before = base.timer;
   const current = latest.timer;
   const edited = MODES.some(mode => local.durations[mode] !== base.durations[mode]);
+  // The last shared run can expire while this window cannot even read it.
+  // Compare the two results at the same instant, whether the other window
+  // already saved the completion or closed after changing a setting.
+  if (before.deadline !== null && before.runId && prior.completedRun === before.runId) {
+    const completed = advance(current, now);
+    if (completed.completedRun !== before.runId || prior.mode !== completed.mode ||
+        prior.rounds !== completed.rounds || progressKey(prior) !== progressKey(completed)) return null;
+    return mergeDurations(base, local, { ...latest, timer: completed });
+  }
   if (current.deadline === null) {
-    if (!edited) return null;
-    // Both tabs can finish while storage is full. Match both results to
-    // the last shared run, even if a reload changed the order of fields.
-    if (current.remainingMs === 0 && before.deadline !== null) {
-      if (!before.runId || before.runId !== current.completedRun || before.runId !== prior.completedRun ||
-          prior.mode !== current.mode || prior.rounds !== current.rounds || progressKey(prior) !== progressKey(current)) return null;
-      return mergeDurations(base, local, latest);
-    }
     // Otherwise the last common save must already contain the same result.
     const same = current.remainingMs === 0 ? current.completedRun
       : isPaused(current) && edit.pausedRun && checkpointRun() === edit.pausedRun;
-    if (!same || savedSession({ durations: base.durations, timer: current }) !== previous ||
+    if (!edited || !same || savedSession({ durations: base.durations, timer: current }) !== previous ||
         savedSession({ durations: local.durations, timer: current }) !== pending) return null;
     return mergeDurations(base, local, latest);
   }
@@ -454,21 +455,19 @@ export function useTimer() {
       setToday(dayKey(new Date(now)));
       const left = target === null ? 0 : target - now;
       if (left > 0) {
-        timeout = window.setTimeout(refresh, left % 1000 || 1000);
+        timeout = window.setTimeout(tick, left % 1000 || 1000);
       } else {
         // Even a paused or idle page needs to roll over at local midnight.
         const midnight = new Date(now).setHours(24, 0, 0, 0);
-        timeout = window.setTimeout(refresh, midnight - now);
+        timeout = window.setTimeout(tick, midnight - now);
       }
       return left;
     };
     // The deadline measures elapsed time. Callbacks only refresh the display.
-    const refresh = (reason?: "checkpoint" | "resume") => {
-      const clock = readClock();
+    const refresh = (reason?: "checkpoint" | "resume", clock = readClock()) => {
       const { now, target, update } = clock;
       const left = schedule(now, target);
-      // Only a scheduled tick runs outside a layout effect or flushSync.
-      if (reason || left <= 0 || target !== deadline) {
+      if (reason || target !== deadline) {
         lastFileCheck = now;
         if (reason ? sync(clock) : receive(clock)) return;
       } else if (hiddenFile() && now - lastFileCheck >= FILE_SYNC_MS) {
@@ -490,6 +489,16 @@ export function useTimer() {
       setSession((state) => state.timer.deadline === deadline && state.timer.runId === runId
         ? { ...state, timer: update(state.timer) }
         : state);
+    };
+    const tick = () => {
+      const clock = readClock();
+      // A callback queued for the same deadline must see the final title,
+      // tally and save together. Ordinary countdown ticks can stay batched.
+      if (clock.target === null || clock.target <= clock.now) {
+        flushSync(() => refresh("resume", clock));
+      } else {
+        refresh(undefined, clock);
+      }
     };
     const onPageState = (event: Event) => {
       // Save before a tab can be discarded. On return, commit the calendar,
