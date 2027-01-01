@@ -825,13 +825,91 @@ class OfflineTest(unittest.TestCase):
     def test_blank_document_after_cache_loss_can_use_a_verified_copy(self):
         self.check_interrupted_home_with_copy(stalled=False)
 
+    def test_empty_cache_can_recover_while_the_first_copy_is_still_being_saved(self):
+        worker = "/pomodoro/sw.js"
+        # Listen before the worker handles the navigation with respondWith.
+        self.site.files[worker] = b"""
+            let resume;
+            const record = shellRecord;
+            shellRecord = async (value, ...args) => {
+                if (value && !resume) await new Promise(resolve => { resume = resolve; });
+                return record(value, ...args);
+            };
+            self.addEventListener("fetch", event => {
+                if (event.request.mode === "navigate" && resume) setTimeout(resume, 300);
+            });
+        """ + self.site.files[worker]
+        self.check_interrupted_home_with_copy(stalled=False)
+
     def test_empty_cache_does_not_use_the_copy_over_a_real_new_document(self):
         self.load()
+        self.page.get_by_role("button", name="开始", exact=True).click()
+        self.page.get_by_role("button", name="暂停", exact=True).click()
+        saved = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
         self.empty_named_cache()
         self.site.files["/pomodoro/index.html"] = b"<html><body><main>New timer</main></body></html>"
         self.page.reload(timeout=3000)
         expect(self.page.get_by_text("New timer", exact=True)).to_be_visible()
         self.assertFalse(self.page.evaluate("caches.match('index.html').then(r => !!r)"))
+        # The unrelated document was not a request to discard offline access.
+        self.site.disconnected = True
+        other = self.context.new_page()
+        other.goto(self.base, timeout=3000)
+        expect(other.get_by_role("status")).to_have_text("专注已暂停")
+        self.assertEqual(other.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+        # Respect explicit removal of the entire cache.
+        self.assertTrue(other.evaluate("async () => caches.delete((await caches.keys())[0])"))
+        other.reload(timeout=3000)
+        expect(other.get_by_role("link", name="重新加载")).to_be_visible()
+        self.assertEqual(other.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+
+    def test_healthy_entry_with_unavailable_assets_uses_the_same_offline_build(self):
+        self.check_assets_from_copy(slow=False)
+
+    def test_slow_copy_can_supply_a_stalled_script_after_the_entry_arrives(self):
+        self.check_assets_from_copy(slow=True)
+
+    def check_assets_from_copy(self, slow):
+        if slow:
+            self.site.files["/pomodoro/sw.js"] += b"""
+                const get = readBackup;
+                readBackup = async (...args) => {
+                    const result = await get(...args);
+                    await new Promise(resolve => setTimeout(resolve, 1300));
+                    return result;
+                };
+            """
+        self.start_second_round()
+        self.page.clock.fast_forward(1000)
+        self.page.get_by_role("button", name="暂停").click()
+        saved = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
+        self.empty_named_cache()
+        script = next(key for key in self.site.files if "/assets/" in key and key.endswith(".js"))
+        if slow:
+            self.block_request(script)
+        else:
+            self.site.files.pop(script)
+            self.site.files.pop(next(key for key in self.site.files if key.endswith(".css")))
+        self.site.requests.clear()
+        self.page.reload(timeout=3000)
+        self.assertIn("/pomodoro/", self.site.requests)
+        expect(self.page.get_by_role("timer")).to_have_text("24:59", timeout=1000)
+        self.check_offline_status(True)
+        self.site.disconnected = True
+        self.page.reload(timeout=3000)
+        expect(self.page.get_by_role("timer")).to_have_text("24:59", timeout=1000)
+        expect(self.page.get_by_text("今日专注 1 轮 · 25 分钟", exact=True)).to_be_visible()
+        self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+
+    def test_empty_cache_does_not_inject_a_backup_script_into_different_html(self):
+        self.load()
+        self.empty_named_cache()
+        self.site.files["/pomodoro/index.html"] += b"<!-- new entry -->"
+        script = next(key for key in self.site.files if "/assets/" in key and key.endswith(".js"))
+        self.site.files.pop(script)
+        self.page.reload(timeout=3000)
+        expect(self.page.get_by_role("link", name="重新加载")).to_be_visible()
+        self.assertFalse(self.page.evaluate("path => caches.match(path).then(r => !!r)", script))
 
     def test_late_empty_cache_result_can_still_restore_the_offline_timer(self):
         self.check_slow_empty_cache(b"""
@@ -869,8 +947,41 @@ class OfflineTest(unittest.TestCase):
             self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
 
     def test_two_offline_windows_share_an_incomplete_shell_recovery(self):
+        first, second = self.start_shared_recovery(offline=True)
+        second.goto(self.base, timeout=5000)
+        for page in (first, second):
+            expect(page.get_by_role("timer")).to_have_text("01:00")
+
+    def test_second_window_can_restore_while_its_network_response_stalls(self):
+        first, second = self.start_shared_recovery(offline=False)
+        # No second navigation has released the first window's cache write yet.
+        expect(first.get_by_role("timer")).to_have_text("01:00", timeout=3000)
+        self.block_request("/pomodoro/", prefix_size=1024)
+        second.goto(self.base, timeout=3000)
+        for page in (first, second):
+            expect(page.get_by_role("timer")).to_have_text("01:00")
+        self.site.disconnected = True
+        second.reload(timeout=3000)
+        expect(second.get_by_role("timer")).to_have_text("01:00")
+
+    def test_second_window_can_load_a_new_document_during_recovery(self):
+        first, second = self.start_shared_recovery(offline=False, hold_writes=True)
+        expect(first.get_by_role("timer")).to_have_text("01:00", timeout=3000)
+        self.site.files["/pomodoro/index.html"] = b"<html><body>Another version</body></html>"
+        second.goto(self.base, timeout=3000)
+        expect(first.get_by_role("timer")).to_have_text("01:00")
+        expect(second.get_by_text("Another version", exact=True)).to_be_visible()
+        self.site.disconnected = True
+        second.reload(timeout=3000)
+        expect(second.get_by_role("timer")).to_have_text("01:00")
+        self.assertFalse(second.evaluate("caches.match('index.html').then(r => !!r)"))
+        self.assertTrue(second.evaluate("async () => caches.delete((await caches.keys())[0])"))
+        second.reload(timeout=3000)
+        expect(second.get_by_role("link", name="重新加载")).to_be_visible()
+
+    def start_shared_recovery(self, offline, hold_writes=False):
         worker = "/pomodoro/sw.js"
-        self.site.files[worker] = b"""
+        self.site.files[worker] = b"const hold = " + json.dumps(hold_writes).encode() + b""";
             let resume;
             const put = Cache.prototype.put;
             Cache.prototype.put = async function(key, response) {
@@ -878,20 +989,22 @@ class OfflineTest(unittest.TestCase):
                 return put.call(this, key, response);
             };
             self.addEventListener("fetch", event => {
-                if (event.request.mode === "navigate" && resume) setTimeout(resume, 100);
+                if (event.request.mode === "navigate" && resume && !hold) setTimeout(resume, 100);
             });
         """ + self.site.files[worker]
         self.load()
         self.page.get_by_role("slider", name="专注时长").press("Home")
         self.empty_named_cache()
         first, second = self.context.new_page(), self.context.new_page()
-        self.stop_site()
+        if offline:
+            self.stop_site()
+        else:
+            self.site.home_failure = 503
         first.evaluate("url => location.assign(url)", self.base)
         self.wait_for_async_check(self.page, """async () => !!await caches.match(
             document.querySelector('script[src]').src)""")
-        second.goto(self.base, timeout=5000)
-        for page in (first, second):
-            expect(page.get_by_role("timer")).to_have_text("01:00")
+        self.site.home_failure = None
+        return first, second
 
     def observe_offline_copy(self):
         self.site.files["/pomodoro/sw.js"] += b"""

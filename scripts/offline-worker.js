@@ -41,6 +41,8 @@ async function install() {
 }
 
 const pendingShell = new Map();
+const backupWrites = new WeakSet();
+const pendingEntries = new WeakMap();
 let clearing;
 
 async function openForRepair() {
@@ -64,29 +66,50 @@ async function matchesBuild(file, bytes) {
   return "sha256-" + btoa(String.fromCharCode(...new Uint8Array(digest))) === build.integrity[file];
 }
 
-async function saveEntry(key, response, bytes) {
-  // The server may already host a different version. Verify the exact response
-  // we displayed instead of requesting index.html a second time.
-  if (!await matchesBuild("index.html", bytes)) return;
+async function saveEntry(key, response) {
   const cache = await openForRepair();
   await cache.put(key, response);
   return cache;
 }
 
 async function clearEmptyCache() {
+  if (!await caches.has(cacheName)) return;
   const cache = await caches.open(cacheName);
-  if (!(await cache.keys()).length) await caches.delete(cacheName);
+  if (!(await cache.keys()).length) return caches.delete(cacheName);
 }
 
-function repairEntry(key, response, bytes, empty) {
+function repairEntry(key, response, bytes, empty, backup) {
+  // A second navigation may display unrelated HTML. It must not replace
+  // the pending write that another offline tab is still waiting for.
+  if (!empty && pendingShell.has("index.html")) return;
+  // A newer page or maintenance response must leave even an empty cache
+  // name intact. The name is what permits a later offline restoration.
+  const verified = matchesBuild("index.html", bytes);
   // After eviction WebKit can retain an empty cache that drops writes.
   // Only repairs should wait for its removal. Never clear a cache just
   // because a lookup stalled or because only the stylesheet survived.
+  let spare;
   if (empty && !clearing && !pendingShell.size) {
-    clearing = clearEmptyCache().catch(() => {}).finally(() => { clearing = undefined; });
+    clearing = verified.then((matches) => matches && clearEmptyCache())
+      .catch(() => {}).finally(() => { clearing = undefined; });
+    spare = clearing.then((removed) => removed && backup);
   }
-  const write = saveEntry(key, response, bytes).catch(() => undefined);
-  return trackRepair("index.html", write).then((cache) => {
+  const write = verified.then((matches) => matches ? saveEntry(key, response) : undefined).catch(() => undefined);
+  const repairs = [trackRepair("index.html", write)];
+  if (spare) {
+    // A healthy entry can arrive while its scripts are still unavailable.
+    // Only fill an actually empty cache after verifying this exact
+    // build. Asset requests can race these writes against a healthy server.
+    build.shell.forEach((file, index) => {
+      if (file === "index.html") return;
+      const restore = Promise.all([write, spare]).then(([cache, copy]) => {
+        if (cache && copy) return cache.put(absolute(file), copy[index]);
+      }).catch(() => {});
+      backupWrites.add(restore);
+      repairs.push(trackRepair(file, restore));
+    });
+  }
+  return Promise.all(repairs).then(([cache]) => {
     if (cache) return cacheOptional(cache);
   });
 }
@@ -128,6 +151,7 @@ function shellHeaders(headers) {
 let checkedActivation = false;
 let previousVersions = [];
 let copyRevision = 0;
+let writingCopy;
 function checkActivation(activating = false) {
   return boundedRead(finishActivation(activating), activating ? 500 : 2500).catch(() => {});
 }
@@ -157,8 +181,14 @@ async function finishActivation(activating) {
     if (!await matchesBuild(file, bytes)) throw new TypeError("Damaged shell");
     return { bytes, headers: shellHeaders(response.headers) };
   }));
+  if (!current()) return;
+  const write = shellRecord({ version: build.version, files }, current);
+  writingCopy = write;
+  const stored = await write.finally(() => {
+    if (writingCopy === write) writingCopy = undefined;
+  });
   // Retire only versions seen before this write, never a pending upgrade.
-  if (current() && await shellRecord({ version: build.version, files }, current) && current()) {
+  if (stored && current()) {
     copyRevision++;
     previousVersions = [];
     await Promise.all(previous.map(key => caches.delete(key)));
@@ -179,7 +209,13 @@ async function readCopy(files) {
 }
 
 async function readBackup(inspection) {
-  if ((await inspection)?.empty) return readCopy(build.shell);
+  if (!(await inspection)?.empty) return;
+  // Activation may have let the page start while its first copy is still
+  // being saved. Recheck within the same fallback deadline after a miss.
+  const pending = writingCopy;
+  const copy = await readCopy(build.shell);
+  if (copy || !pending) return copy;
+  if (await pending) return readCopy(build.shell);
 }
 
 let restoring;
@@ -192,8 +228,19 @@ async function restoreEmptyShell(responses) {
   clearing = caches.delete(cacheName).finally(() => { clearing = undefined; });
   if (!await clearing) return;
   const fresh = await openForRepair();
-  await Promise.all(build.shell.map((file, index) => fresh.put(absolute(file), responses[index])));
-  return readEntry();
+  // The entry is already verified. Once its scripts are readable the first
+  // tab can open it even if saving index.html is still blocked by another tab.
+  const entry = responses[build.shell.indexOf("index.html")];
+  const write = fresh.put(absolute("index.html"), entry.clone()).catch(() => {});
+  pendingEntries.set(write, entry);
+  const repair = trackRepair("index.html", write);
+  await Promise.all(build.shell.map((file, index) =>
+    file === "index.html" ? undefined : fresh.put(absolute(file), responses[index])));
+  const result = await readEntry();
+  if (result.missing?.length === 1 && result.missing[0] === "index.html") {
+    return { response: entry, repair: boundedRead(repair) };
+  }
+  return result;
 }
 
 async function activate() {
@@ -225,7 +272,9 @@ async function preferCache(lookup, download, pending) {
   const network = download(cached, late);
   // A navigation can miss a stylesheet that a previous page is still
   // saving. Race that repair against the network without delaying either.
-  const fallback = late || (pending && boundedRead(pending.then(lookup)));
+  // Files being restored with the entry also depend on its database read.
+  const limit = backupWrites.has(pending) ? entryFallbackMs : undefined;
+  const fallback = late || (pending && boundedRead(pending.then(lookup), limit));
   if (!fallback) return network;
 
   const ready = (result) => result?.response?.ok ? result : Promise.reject();
@@ -355,6 +404,18 @@ async function readEntry() {
   return missing.length ? { missing, empty } : { response: entry };
 }
 
+function pendingEntry(missing, previous) {
+  if (!missing?.length || !missing.every(file => previous.has(file))) return;
+  // Only share this verified document while its write is pending and all
+  // required scripts still match. Deleting the cache also removes those scripts.
+  if (missing.length === 1 && missing[0] === "index.html") {
+    const entry = pendingEntries.get(previous.get("index.html"));
+    if (entry) return Promise.resolve({ response: entry.clone() });
+  }
+  const repairs = Promise.all(missing.map(file => previous.get(file))).then(readEntry);
+  return boundedRead(repairs, 2500).catch(() => undefined);
+}
+
 async function navigate(request, key, previous, snapshot, late) {
   const running = restoring;
   // A slow cache can still prove it is empty during the second read window.
@@ -364,20 +425,21 @@ async function navigate(request, key, previous, snapshot, late) {
     ? boundedRead(readBackup(late || snapshot), entryFallbackMs).catch(() => undefined)
     : null;
   // The network may already serve a newer release than this worker.
-  const { response, bytes, offline } = await loadEntry(request, backup, late);
+  // A second window can use a verified recovery already in progress.
+  // Give the server the same chance to deliver an upgrade in either tab.
+  const pending = pendingEntry(snapshot?.missing, previous);
+  const fallback = backup || (running || pending)?.then(result => result?.response);
+  const { response, bytes, offline } = await loadEntry(request, fallback, late);
   if (bytes && !response.redirected && (!snapshot || snapshot.missing.includes("index.html"))) {
-    return { response, repair: repairEntry(key, response.clone(), bytes, snapshot?.empty) };
+    return { response, repair: repairEntry(key, response.clone(), bytes, snapshot?.empty, backup) };
   }
   if (response.status !== 503) return { response };
   const { missing = [], empty } = snapshot ?? await late ?? {};
   // A second, now offline, navigation can arrive before the first one's
   // verified write finishes. Never delay a healthy network response or wait
   // for optional assets, and keep the retry page available if storage hangs.
-  if (missing.length && missing.every((file) => previous.has(file))) {
-    const repairs = Promise.all(missing.map((file) => previous.get(file))).then(readEntry);
-    const recovered = await boundedRead(repairs, 2500).catch(() => undefined);
-    if (recovered?.response) return recovered;
-  }
+  const saved = await (pending || (late && pendingEntry(missing, previous)));
+  if (saved?.response) return saved;
   if (offline && (empty || running || restoring)) {
     // A second tab may see only the first few writes. Share the repair but
     // give each navigation its own consumable response body.
@@ -389,7 +451,7 @@ async function navigate(request, key, previous, snapshot, late) {
         .finally(() => { restoring = undefined; });
     }
     const recovered = await (running || restoring);
-    if (recovered?.response) return { response: recovered.response.clone() };
+    if (recovered?.response) return { ...recovered, response: recovered.response.clone() };
   }
   return { response };
 }
