@@ -171,7 +171,7 @@ function CacheStatus({ open }: { open: boolean }) {
       {!open ? null : ready === null ? "正在检查离线缓存…" : ready
         ? "离线缓存已就绪，可在此浏览器离线打开。"
         : waiting ? "当前版本的离线缓存尚未就绪。"
-        : "离线缓存尚未就绪，请联网后刷新。"}
+        : "离线缓存尚未就绪。请保持联网，刷新前先导出备份。"}
       {waiting && (
         <span className="block mt-2">新版已下载。请先导出未保存的进度，关闭所有番茄钟网页和应用窗口后再打开。</span>
       )}

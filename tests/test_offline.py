@@ -301,6 +301,110 @@ class OfflineTest(unittest.TestCase):
             day = page.evaluate("JSON.parse(localStorage.getItem('pomodoro:v1')).timer.daily")
             self.assertEqual(day, {"day": "2026-1-2", "rounds": 1, "minutes": 1})
 
+    def test_reconnect_after_failed_registration_preserves_the_running_deadline(self):
+        worker = self.site.files.pop("/pomodoro/sw.js")
+        self.page.add_init_script("""
+            const workers = navigator.serviceWorker;
+            const register = workers.register.bind(workers);
+            workers.register = (...args) => register(...args).catch(error => {
+                window.registrationFailed = true;
+                throw error;
+            });
+        """)
+        self.page.goto(self.base)
+        self.page.wait_for_function("window.registrationFailed")
+        self.page.get_by_role("button", name="开始", exact=True).click()
+        saved = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
+        self.page.locator("summary").click()
+        download = self.page.get_by_role("button", name="下载单文件版")
+        download.focus()
+        expect(self.page.get_by_text("刷新前先导出备份", exact=False)).to_be_visible()
+        self.context.set_offline(True)
+        self.page.wait_for_function("!navigator.onLine", timeout=3000)
+        self.site.files["/pomodoro/sw.js"] = worker
+        self.context.set_offline(False)
+        self.page.wait_for_function("!!navigator.serviceWorker.controller", timeout=3000)
+        expect(self.page.get_by_text("离线缓存已就绪", exact=False)).to_be_visible()
+        expect(download).to_be_focused()
+        self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+        self.site.disconnected = True
+        self.page.reload(timeout=3000)
+        expect(self.page.get_by_role("status")).to_have_text("专注中")
+        self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+
+    def test_reconnect_waits_for_an_interrupted_install_and_retries_once(self):
+        worker = "/pomodoro/sw.js"
+        original = self.site.files[worker]
+        self.site.files[worker] += b"""
+            self.addEventListener("install", event => event.waitUntil(Promise.reject(Error("interrupted"))));
+        """
+        self.page.add_init_script("""
+            window.attempts = 0;
+            const workers = navigator.serviceWorker;
+            const register = workers.register.bind(workers);
+            workers.register = async (...args) => {
+                window.attempts++;
+                const result = await register(...args);
+                if (window.attempts === 1) {
+                    const next = result.installing;
+                    if (next && next.state === 'installing') {
+                        await new Promise(resolve => next.addEventListener('statechange', resolve, {once: true}));
+                    }
+                    await new Promise(resolve => { window.release = resolve; });
+                }
+                return result;
+            };
+        """)
+        self.page.goto(self.base)
+        self.page.wait_for_function("!!window.release")
+        self.site.files[worker] = original
+        self.page.evaluate("""() => {
+            for (let i = 0; i < 4; i++) window.dispatchEvent(new Event("online"));
+            window.release();
+        }""")
+        self.page.wait_for_function("!!navigator.serviceWorker.controller", timeout=3000)
+        self.page.evaluate("window.dispatchEvent(new Event('online'))")
+        self.check_offline_status(True)
+        self.assertEqual(self.page.evaluate("window.attempts"), 2)
+
+    def test_connection_returns_during_a_failed_offline_retry(self):
+        worker = "/pomodoro/sw.js"
+        original = self.site.files.pop(worker)
+        self.page.add_init_script("""
+            const workers = navigator.serviceWorker;
+            const register = workers.register.bind(workers);
+            window.attempts = 0;
+            window.failures = 0;
+            workers.register = async (...args) => {
+                ++window.attempts;
+                try {
+                    return await register(...args);
+                } catch (error) {
+                    if (++window.failures === 2) await new Promise(resolve => { window.release = resolve; });
+                    throw error;
+                }
+            };
+        """)
+        self.page.goto(self.base)
+        self.page.wait_for_function("window.failures === 1", timeout=3000)
+        self.page.get_by_role("button", name="开始", exact=True).click()
+        self.page.get_by_role("button", name="暂停", exact=True).click()
+        saved = self.page.evaluate("localStorage.getItem('pomodoro:v1')")
+        self.page.evaluate("window.dispatchEvent(new Event('online'))")
+        self.page.wait_for_function("!!window.release", timeout=3000)
+        self.site.files[worker] = original
+        self.page.evaluate("""() => {
+            for (let i = 0; i < 4; i++) window.dispatchEvent(new Event("online"));
+            window.release();
+        }""")
+        self.page.wait_for_function("!!navigator.serviceWorker.controller", timeout=3000)
+        self.assertEqual(self.page.evaluate("window.attempts"), 3)
+        self.check_offline_status(True)
+        self.site.disconnected = True
+        self.page.reload(timeout=3000)
+        expect(self.page.get_by_role("status")).to_have_text("专注已暂停")
+        self.assertEqual(self.page.evaluate("localStorage.getItem('pomodoro:v1')"), saved)
+
     def test_unavailable_worker_does_not_block_online_timer(self):
         self.page.add_init_script("""Object.defineProperty(navigator, 'serviceWorker', {
             value: Object.assign(new EventTarget(), {

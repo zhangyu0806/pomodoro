@@ -30,6 +30,9 @@ function usableResponse(file, response) {
 }
 
 async function install() {
+  // An interrupted first install can leave WebKit with an empty cache
+  // that ignores writes on the next attempt.
+  if (!self.registration.active) await clearEmptyCache();
   const cache = await caches.open(cacheName);
   await cache.addAll(build.shell.map((file) => reload(file)));
   if ((await inspectShell(cache)).missing.length) {
